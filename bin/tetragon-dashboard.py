@@ -2671,7 +2671,8 @@ _main_ci_rate = {}
 
 def _main_ci_note_rate(headers):
     try:
-        if headers.get('X-RateLimit-Limit'):
+        # Search has a small budget of its own; the page shows the core one.
+        if headers.get('X-RateLimit-Limit') and headers.get('X-RateLimit-Resource') != 'search':
             _main_ci_rate.update({'limit': int(headers['X-RateLimit-Limit']),
                                   'remaining': int(headers.get('X-RateLimit-Remaining', 0)),
                                   'used': int(headers.get('X-RateLimit-Used', 0)),
@@ -3075,6 +3076,8 @@ def fetch_main_ci(opener, hdrs, publish=None, prev=None):
     runs_by_key = {}
     if (prev or {}).get('actions_cache'):
         out['actions_cache'] = prev['actions_cache']
+    if (prev or {}).get('mac_runner'):
+        out['mac_runner'] = prev['mac_runner']
     for key, label, path, cadence in MAIN_CI_WORKFLOWS:
         rec = {'key': key, 'name': label, 'cadence': cadence, 'latest': None, 'last_completed': None}
         try:
@@ -3161,6 +3164,12 @@ def fetch_main_ci(opener, hdrs, publish=None, prev=None):
         out['actions_cache'] = _main_ci_actions_cache(opener, hdrs)
     except Exception as _e:
         _log_exc('main_ci_actions_cache', _e)
+    try:
+        out['mac_runner'] = mac_runner_state(lambda p: _main_ci_get(opener, hdrs, p),
+                                             lambda jid: _main_ci_job_log(hdrs, jid), (prev or {}).get('mac_runner'))
+    except Exception as _e:
+        _log_exc('mac_runner', _e)
+        out['mac_runner'] = {**(out.get('mac_runner') or {'jobs': []}), 'error': str(_e)[:120]}
     for rec in out['workflows']:
         runs = runs_by_key.get(rec['key'])
         if runs is None:
@@ -3189,6 +3198,133 @@ def fetch_main_ci(opener, hdrs, publish=None, prev=None):
     for jid in [k for k in _main_ci_diag_failures if k not in live_diag]:
         _main_ci_diag_failures.pop(jid, None)
     return out
+
+# ── The maintainer's MacBook Pro runner ─────────────────────────────────
+# AetherSDR's macos-backup.yml runs the macOS build on a maintainer-owned Mac
+# when GitHub's macOS pool had no runner. Each job registers its own runner
+# under a one-use 'aether-mac-…' name and label, so the workflow's runs are the
+# machine's history. Between jobs nothing is registered: an idle Mac and one
+# that is switched off look the same. Rides ring_stats['main_ci']['mac_runner'];
+# finished jobs are carried over in the main-ci.json snapshot.
+MAC_RUNNER_PREFIX = 'aether-mac-'
+MAC_RUNNER_WORKFLOW = 'macos-backup.yml'
+MAC_RUNNER_KEEP_SECS = 30 * 86400
+MAC_RUNNER_KEEP = 300
+MAC_RUNNER_NEW_PER_POLL = 10
+MAC_RUNNER_LOG_TRIES = 3
+
+
+def _mac_runner_job(raw, run):
+    """Record of the job a macos-backup run gave the Mac, or None while it has
+    none. result: running, success, failure, or lost when the job ended before
+    the workflow's verdict step, which says nothing about the code."""
+    job = next((j for j in raw if any(str(x).startswith(MAC_RUNNER_PREFIX)
+                                      for x in [j.get('runner_name') or '', *(j.get('labels') or [])])), None)
+    if not job or not job.get('started_at') or job.get('conclusion') == 'skipped':
+        return None
+    steps = job.get('steps') or []
+    rec = {'id': run['id'], 'job_id': job.get('id'), 'url': job.get('html_url') or run.get('html_url', ''),
+           'started_at': job['started_at'], 'log_tries': 0}
+    if job.get('status') != 'completed':
+        cur = next((s for s in steps if s.get('status') == 'in_progress'), None) or {}
+        return {**rec, 'result': 'queued' if job.get('status') == 'queued' else 'running',
+                'step': cur.get('name'), 'step_started': cur.get('started_at')}
+    verdict = any('reached a verdict' in (s.get('name') or '') and s.get('conclusion') == 'success' for s in steps)
+    concl = job.get('conclusion')
+    rec['result'] = 'success' if concl == 'success' else 'failure' if concl == 'failure' and verdict else 'lost'
+    rec['completed_at'] = job.get('completed_at')
+    rec['dur'] = _iso_secs(job['started_at'], job.get('completed_at') or '')
+    if rec['result'] != 'success':
+        # A job cut off midway leaves its remaining steps without a conclusion.
+        rec['failed_step'] = next((s.get('name') for s in steps
+                                   if s.get('conclusion') in (None, 'failure', 'timed_out', 'cancelled')), None)
+    return rec
+
+
+def _mac_runner_source(log):
+    """(commit, is a PR merge) the job built, from its checkout: the head of a
+    PR's merge commit, or the commit itself. (None, False) if not in the log."""
+    m = re.search(r'HEAD is now at [0-9a-f]+ Merge ([0-9a-f]{40}) into [0-9a-f]{40}', log)
+    if m:
+        return m.group(1), True
+    m = re.search(r'^\S+\s+ref: ([0-9a-f]{40})\s*$', log, re.M)
+    return (m.group(1), False) if m else (None, False)
+
+
+def _mac_runner_read_log(get, read_log, rec):
+    """Add what only the job log has: the commit, its PR, the compiler cache."""
+    log = read_log(rec['job_id'])
+    sha, is_pr = _mac_runner_source(log)
+    pr = title = None
+    if sha:
+        # Search also finds PRs from forks, which commits/{sha}/pulls leaves out.
+        prs = ((get(f'https://api.github.com/search/issues?q={sha}+repo:{MAIN_CI_REPO}+type:pr') or {}).get('items')
+               if is_pr else get(f'commits/{sha}/pulls')) or []
+        if prs:
+            pr, title = prs[0].get('number'), (prs[0].get('title') or '')[:100]
+    rec.update(sha=(sha or '')[:7] or None, main=bool(sha) and not is_pr, pr=pr, title=title,
+               hit_pct=(_parse_cache_stats(log) or {}).get('hit_pct'), log_read=True)
+
+
+def _mac_runner_window(jobs, now, secs):
+    """Totals for jobs started in the last secs, and the share of that time
+    the Mac was busy."""
+    out = {'jobs': 0, 'passed': 0, 'failed': 0, 'lost': 0}
+    busy, durs = 0.0, []
+    for j in jobs:
+        try:
+            t0 = datetime.fromisoformat(j['started_at'].replace('Z', '+00:00')).timestamp()
+        except (ValueError, KeyError):
+            continue
+        end = t0 + (j.get('dur') or 0) if j['result'] not in ('running', 'queued') else now
+        busy += max(0.0, min(end, now) - max(t0, now - secs))
+        if t0 < now - secs:
+            continue
+        out['jobs'] += 1
+        k = {'success': 'passed', 'failure': 'failed', 'lost': 'lost'}.get(j['result'])
+        if k:
+            out[k] += 1
+        if k == 'passed':
+            durs.append(j.get('dur'))
+    return {**out, 'avg_s': _avg(durs), 'busy_pct': round(100 * busy / secs, 1)}
+
+
+def mac_runner_state(get, read_log, prev=None, now=None):
+    """The MacBook Pro runner's jobs, newest first, with 24 h and 7 d totals.
+    A finished job is fetched once and then kept from prev."""
+    now = now or time.time()
+    done = {j['id']: j for j in (prev or {}).get('jobs') or [] if j['result'] not in ('running', 'queued')}
+    cut = datetime.fromtimestamp(now - MAC_RUNNER_KEEP_SECS, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    runs = (get(f'actions/workflows/{MAC_RUNNER_WORKFLOW}/runs?per_page=100') or {}).get('workflow_runs') or []
+    live, budget = [], MAC_RUNNER_NEW_PER_POLL
+    for r in sorted(runs, key=lambda x: x.get('created_at') or '', reverse=True):
+        # Any event: the workflow only runs for the Mac.
+        if r['id'] in done or (r.get('created_at') or '') < cut or budget <= 0:
+            continue
+        budget -= 1
+        rec = _mac_runner_job((get(f"actions/runs/{r['id']}/jobs?per_page=100") or {}).get('jobs') or [], r)
+        if rec is None:
+            continue
+        if rec['result'] in ('running', 'queued'):
+            live.append(rec)
+        else:
+            done[rec['id']] = rec
+    jobs = sorted([*done.values(), *live], key=lambda j: j['started_at'], reverse=True)
+    jobs = [j for j in jobs if j['started_at'] >= cut][:MAC_RUNNER_KEEP]
+    logs = MAIN_CI_LOGS_PER_POLL
+    for j in jobs:
+        if j['result'] in ('running', 'queued') or j.get('log_read') or j['log_tries'] >= MAC_RUNNER_LOG_TRIES or logs <= 0:
+            continue
+        logs -= 1
+        j['log_tries'] += 1
+        try:
+            _mac_runner_read_log(get, read_log, j)
+        except Exception as _e:
+            _log_exc('mac_runner_log', _e)
+    return {'jobs': jobs, 'day': _mac_runner_window(jobs, now, 86400),
+            'week': _mac_runner_window(jobs, now, 7 * 86400),
+            'url': f'https://github.com/{MAIN_CI_REPO}/actions/workflows/{MAC_RUNNER_WORKFLOW}'}
+
 
 MAIN_CI_SNAPSHOT = f'{AC_STATE}/main-ci.json'
 
@@ -3262,7 +3398,7 @@ def _active_jobs_os(labels):
     """'linux' / 'windows' / 'macos' for a GitHub-hosted job, None for a
     self-hosted one (it doesn't count against the hosted concurrency limit)."""
     ls = [str(x).lower() for x in (labels or [])]
-    if 'self-hosted' in ls:
+    if 'self-hosted' in ls or any(x.startswith(MAC_RUNNER_PREFIX) for x in ls):
         return None
     if any(x.startswith('macos') for x in ls):
         return 'macos'
@@ -6899,6 +7035,10 @@ body.view-ops #view-exec{display:none}
 .aj-stats{display:flex;gap:18px;flex-wrap:wrap;font-size:12px;color:var(--ink-soft);margin-top:8px}
 .aj-stats b{font-family:var(--mono)}
 .aj-note{font-size:11px;color:var(--warn);margin-top:8px}
+.macr{display:flex;align-items:center;gap:6px 16px;flex-wrap:wrap;font-size:12px;color:var(--ink-soft);background:var(--bg-2);border:1px solid var(--line);border-radius:5px;padding:7px 10px;cursor:pointer}
+.macr:hover{border-color:var(--accent)}
+.macr b{font-family:var(--mono)}
+.macr .nm{font-weight:600;color:var(--ink)}
 .x-panel{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:16px 20px;margin-bottom:14px}
 .x-duo{display:flex;gap:14px;align-items:flex-start;margin-bottom:14px}
 .x-duo .x-panel{flex:1;min-width:0;margin-bottom:0}
@@ -7064,6 +7204,9 @@ body::after{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;
 <div class="x-panel" id="x-ajobs">
   <div class="x-ph"><span>Active CI jobs</span><span id="x-ajobs-src" style="text-transform:none;letter-spacing:0;font-weight:400"></span></div>
   <div id="x-ajobs-body"><div class="aj-dim">fetching&hellip;</div></div>
+  <!-- The maintainer's MacBook Pro runner (ring_stats.main_ci.mac_runner), which
+       doesn't use the hosted job slots above; click for its jobs. -->
+  <div id="x-macr" class="macr" style="display:none" onclick="showMacRunner()"></div>
   <!-- Active jobs (grey bars, dashed limit) under the agent activity line and
        run dots; drawActivity() renders it and the queue chart below, with
        hover cards; drag it sideways to move both back through time. -->
@@ -7654,6 +7797,43 @@ function renderMainCi(m){
 }
 function mciDur(s){if(s==null)return '—';s=Math.round(s);const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60;
   return h?`${h}h ${m}m`:(m?`${m}m ${String(x).padStart(2,'0')}s`:`${x}s`)}
+// The MacBook Pro runner: what it is doing, its last job, and 7-day totals.
+const MACR_ST={success:['PASS','var(--good)'],failure:['FAIL','var(--crit)'],lost:['NO RESULT','var(--warn)'],
+  running:['RUNNING','var(--accent)'],queued:['STARTING','var(--accent)']};
+const MACR_IDLE='GitHub only sees this Mac while it runs a job, so idle and switched off look the same here.';
+let lastMacrHtml='';
+function macrLive(j){return j.result==='running'||j.result==='queued'}
+function macrWhat(j,repo){
+  if(j.pr)return `<a href="https://github.com/${mciU(repo)}/pull/${j.pr}" target="_blank" onclick="event.stopPropagation()" title="${mciU(j.title)}">#${j.pr}</a>${j.main?' on main':''}`;
+  if(j.sha)return `${j.main?'main ':''}${esc(j.sha)}`;
+  return macrLive(j)?'<span class="aj-dim">PR shown when it finishes</span>':'<span class="aj-dim">commit not found</span>'}
+function macrSince(t){return mciDur(Math.max(0,(Date.now()-new Date(t))/1000))}
+function renderMacRunner(m){
+  const el=document.getElementById('x-macr'),x=m&&m.mac_runner;if(!el||!x)return;
+  const js=x.jobs||[],live=js.filter(macrLive),last=js.find(j=>!macrLive(j)),w=x.week||{};
+  let h='<span class="nm">MacBook Pro runner</span>';
+  if(live.length)h+=live.map(j=>`<span style="color:var(--accent)">${MACR_ST[j.result][0]} <b>${macrSince(j.started_at)}</b>${j.step?` &middot; ${esc(j.step)}`:''}</span>`).join('');
+  else h+=`<span title="${MACR_IDLE}">No job running</span>`;
+  if(last){const s=MACR_ST[last.result];h+=`<span>Last job <b style="color:${s[1]}">${s[0]}</b> ${macrWhat(last,m.repo)} &middot; ${mciDur(last.dur)} &middot; ${mciAgo(last.completed_at)}</span>`}
+  if(w.jobs!=null)h+=`<span>7 days <b>${w.jobs}</b> job${w.jobs===1?'':'s'}${w.jobs?`, <b>${w.passed}</b> passed${w.failed?`, <b style="color:var(--crit)">${w.failed}</b> failed`:''}${w.lost?`, <b>${w.lost}</b> without a result`:''}${w.avg_s!=null?`, <b>${mciDur(w.avg_s)}</b> average`:''}`:''}</span>`;
+  if(x.error)h+=`<span style="color:var(--warn)" title="${mciU(x.error)}">last update failed</span>`;
+  if(h!==lastMacrHtml){lastMacrHtml=h;el.innerHTML=h;el.style.display=''}
+}
+function showMacRunner(){
+  const m=lastMci,x=m&&m.mac_runner;if(!x)return;
+  const js=x.jobs||[],cols='grid-template-columns:78px minmax(120px,1.6fr) 70px 66px 72px minmax(90px,1fr)';
+  const tot=(n,w)=>w?mciKv(n,`<b>${w.jobs}</b> job${w.jobs===1?'':'s'} <span class="dim">${w.passed} passed, ${w.failed} failed, ${w.lost} without a result${w.avg_s!=null?`, ${mciDur(w.avg_s)} average pass`:''}, busy ${w.busy_pct}% of the time</span>`,{wrap:true}):'';
+  let h=`<div class="mci-kv">${tot('24 hours',x.day)}${tot('7 days',x.week)}</div>`;
+  h+=`<div style="${MCI_SEC}"><div style="${MCI_HDR}">JOBS &middot; last 30 days</div><div style="${MCI_ROW};${cols};color:#5f708a"><span>result</span><span>built</span><span>took</span><span title="compiler cache">cache hits</span><span>started</span><span>stopped at</span></div>`;
+  for(const j of js.slice(0,50)){const s=MACR_ST[j.result];
+    h+=`<div style="${MCI_ROW};${cols}"><a href="${mciU(j.url)}" target="_blank" style="color:${s[1]};font-weight:600">${s[0]}</a><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${macrWhat(j,m.repo)}${j.title?` <span class="dim">${esc(j.title)}</span>`:''}</span>`+
+      `<span style="font-family:var(--mono)">${macrLive(j)?macrSince(j.started_at):mciDur(j.dur)}</span><span style="font-family:var(--mono)">${j.hit_pct!=null?j.hit_pct+'%':'—'}</span><span class="dim">${mciAgo(j.started_at)}</span><span class="dim" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${mciU(j.step||j.failed_step)}">${esc(j.step||j.failed_step||'')}</span></div>`}
+  if(!js.length)h+='<p class="dim">No jobs in the last 30 days.</p>';
+  h+=`</div><div class="dim" style="margin-top:12px;font-size:11px"><a href="${mciU(x.url)}" target="_blank">All macOS Backup runs &#x2197;</a> &middot; ${MACR_IDLE} "No result" means the job ended before the build could pass or fail.</div>`;
+  document.getElementById('modal-title').textContent='MacBook Pro runner';
+  document.getElementById('modal-body').innerHTML=`<div class="mci-modal">${h}</div>`;
+  document.getElementById('modal').classList.add('show');
+}
 function mciHitCell(f){
   if(f.hit_pct==null)return `<span style="color:#5f708a" title="${mciU(f.ref==='main'?'not a compiler cache, or no stats parsed yet':'not tracked off main')}">—</span>`;
   const c=f.hit_pct>=90?'var(--good)':f.hit_pct>=70?'var(--warn)':'var(--crit)';
@@ -7822,6 +8002,7 @@ function showMainCiCheck(i){
 function renderExec(d){
   const s=d.stats||{},r=d.rings||{},t=(s.tokens)||{},p=r.posture;
   renderMainCi(r.main_ci);
+  renderMacRunner(r.main_ci);
   renderActiveJobs(r.active_jobs);
   // Hero — score, delta, status chip, reasons from non-green controls
   if(p){
