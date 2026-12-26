@@ -3384,6 +3384,7 @@ ACTIVE_JOBS_RETAIN_SECS = 7 * 86400
 ACTIVE_JOBS_BUCKET_SECS = 300
 ACTIVE_JOBS_SNAPSHOT = f'{AC_STATE}/active-jobs.json'
 ACTIVE_JOBS_OS = ('linux', 'windows', 'macos')
+ACTIVE_JOBS_MACBOOK = 'macbook'   # the maintainer's own Mac: tracked, but outside the limit
 _active_jobs_lock = threading.Lock()
 _active_jobs_jobs = {}     # job id -> {'status','os','name','run_id','created_at','started_at','seen'}
 _active_jobs_done = {}     # job id -> when its completed event/poll arrived (out-of-order guard)
@@ -3395,10 +3396,13 @@ _active_jobs_waits = deque()     # (ts started, seconds queued, os) per job, las
 
 
 def _active_jobs_os(labels):
-    """'linux' / 'windows' / 'macos' for a GitHub-hosted job, None for a
-    self-hosted one (it doesn't count against the hosted concurrency limit)."""
+    """'linux' / 'windows' / 'macos' for a GitHub-hosted job, 'macbook' for one
+    on the MacBook Pro runner, None for any other self-hosted one. Only hosted
+    jobs count against the concurrency limit."""
     ls = [str(x).lower() for x in (labels or [])]
-    if 'self-hosted' in ls or any(x.startswith(MAC_RUNNER_PREFIX) for x in ls):
+    if any(x.startswith(MAC_RUNNER_PREFIX) for x in ls):
+        return ACTIVE_JOBS_MACBOOK
+    if 'self-hosted' in ls:
         return None
     if any(x.startswith('macos') for x in ls):
         return 'macos'
@@ -3439,7 +3443,7 @@ def active_jobs_webhook(payload, now=None):
             return   # a queued delivery that arrived after in_progress
         if st == 'in_progress' and not (cur and cur['status'] == 'in_progress'):
             w = _iso_secs(job.get('created_at') or '', job.get('started_at') or '')
-            if w is not None:
+            if w is not None and osn != ACTIVE_JOBS_MACBOOK:
                 _active_jobs_waits.append((now, w, osn))
         _active_jobs_jobs[jid] = {'status': st, 'os': osn, 'name': job.get('name', ''),
                              'workflow': job.get('workflow_name') or '', 'branch': job.get('head_branch') or '',
@@ -3492,7 +3496,7 @@ def _active_jobs_list():
     or branch it is building. Caller holds _active_jobs_lock."""
     out = []
     for j in _active_jobs_jobs.values():
-        if j['status'] != 'in_progress':
+        if j['status'] != 'in_progress' or j['os'] not in ACTIVE_JOBS_OS:
             continue
         r = _active_jobs_runs.get(j.get('run_id')) or {}
         out.append({'os': j['os'], 'name': j.get('name', ''),
@@ -3549,6 +3553,8 @@ def _active_jobs_counts():
     c = {o: {'active': 0, 'queued': 0} for o in ACTIVE_JOBS_OS}
     oldest = None
     for j in _active_jobs_jobs.values():
+        if j['os'] not in ACTIVE_JOBS_OS:
+            continue
         if j['status'] == 'in_progress':
             c[j['os']]['active'] += 1
         elif j['status'] == 'queued':
@@ -3612,6 +3618,9 @@ def active_jobs_summary(now=None):
     with _active_jobs_lock:
         c, oldest = _active_jobs_counts()
         running = _active_jobs_list()
+        macbook = [{'name': j.get('name', ''), 'workflow': j.get('workflow') or '', 'started_at': j.get('started_at')}
+                   for j in _active_jobs_jobs.values()
+                   if j['os'] == ACTIVE_JOBS_MACBOOK and j['status'] == 'in_progress']
         ev = _active_jobs_meta['events_24h']
         while ev and ev[0] < now - 86400:
             ev.popleft()
@@ -3634,7 +3643,8 @@ def active_jobs_summary(now=None):
         'limit': ACTIVE_JOBS_LIMIT, 'macos_limit': ACTIVE_JOBS_MACOS_LIMIT,
         'active': sum(v['active'] for v in c.values()),
         'queued': sum(v['queued'] for v in c.values()),
-        'by_os': c, 'oldest_queued_at': oldest, 'jobs': running, **meta,
+        'by_os': c, 'oldest_queued_at': oldest, 'jobs': running,
+        'macbook_jobs': macbook, **meta,
         'sample_secs': ACTIVE_JOBS_SAMPLE_SECS, 'bucket_secs': ACTIVE_JOBS_BUCKET_SECS,
         # [bucket start, peak active, mean active, peak queued, peak macOS active, mean queued]
         'history': _active_jobs_buckets(hist),
@@ -6835,7 +6845,7 @@ HTML = r"""<!DOCTYPE html>
   --grad:linear-gradient(100deg,#3aa7ff 0%,#5de3ff 42%,#8ef7e6 100%);
   --good:#27a86f; --warn:#b3831c; --crit:#e8506a;
   --cat-blue:#2f96ea; --cat-teal:#21a184; --cat-violet:#a878e0;
-  --cat-amber:#bd7c20; --cat-rose:#e85578;
+  --cat-amber:#bd7c20; --cat-rose:#e85578; --cat-orange:#f0803c;
   --radius:16px; --radius-sm:11px;
   --sans:-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,Roboto,'Helvetica Neue',Arial,sans-serif;
   --mono:'SF Mono','JetBrains Mono','Fira Code',ui-monospace,Menlo,Consolas,monospace;
@@ -7712,13 +7722,16 @@ function renderActiveJobs(a){
     for(let i=0;i<((by[k]||{}).active||0);i++)cells.push([c,ajJobTip(js[i],n),ajAttr(ajJobLabel(js[i]))])}
   const free=`${lim-Math.min(act,lim)} of ${lim} job slots free`;
   let slots='';for(let i=0;i<lim;i++)slots+=i<cells.length?`<div class="aj-slot" style="background:${cells[i][0]};border-color:transparent" title="${cells[i][1]}">${cells[i][2]}</div>`:`<div class="aj-slot" title="${free}"></div>`;
+  // Jobs on the MacBook Pro runner, set apart: they don't take a slot.
+  const mb=a.macbook_jobs||[];
+  mb.forEach((j,i)=>{slots+=`<div class="aj-slot" style="background:var(--cat-orange);border-color:transparent;flex-grow:2${i?'':';margin-left:10px'}" title="${ajAttr([[j.workflow,j.name].filter(Boolean).join(' / '),'MacBook Pro runner'+(j.started_at?', running '+mciDur((Date.now()-new Date(j.started_at))/1000):''),'not counted in the job limit'].join('\n')).replace(/\n/g,'&#10;')}">MacBook</div>`});
   const numC=act>=lim?'var(--crit)':act>=lim*0.8?'var(--warn)':'var(--ink)';
   const wait=a.oldest_queued_at?mciDur((Date.now()-new Date(a.oldest_queued_at))/1000):null;
   let h=`<div class="aj-top"><span class="aj-num" style="color:${numC}">${act}<span class="of"> / ${lim} active</span></span>`+
     (q?`<span class="aj-q">queue depth ${q}</span>${wait?`<span class="aj-dim">oldest waiting ${wait}</span>`:''}`:`<span class="aj-dim">queue empty</span>`)+`</div>`;
   h+=`<div class="aj-slots">${slots}</div>`;
   h+=`<div class="aj-leg">`+AJ_OS.map(([k,n,c])=>{const o=by[k]||{active:0,queued:0};
-    return `<span><i style="background:${c}"></i>${n} <b>${o.active}</b>${k==='macos'?` / ${a.macos_limit}`:''} active${o.queued?` &middot; <span style="color:var(--warn)">${o.queued} queued</span>`:''}</span>`}).join('')+`</div>`;
+    return `<span><i style="background:${c}"></i>${n} <b>${o.active}</b>${k==='macos'?` / ${a.macos_limit}`:''} active${o.queued?` &middot; <span style="color:var(--warn)">${o.queued} queued</span>`:''}</span>`}).join('')+`<span title="The maintainer's own Mac; its jobs don't count against the ${lim}-job limit"><i style="background:var(--cat-orange)"></i>MacBook Pro <b>${mb.length}</b> active</span></div>`;
   // Below the queue chart: the live 24 h stats.
   let st='';
   if(a.samples)st+=`<div class="aj-stats"><span>At the ${lim}-job limit ${ajPct(a.at_limit_pct,'var(--crit)')} of the last 24 h</span>`+
@@ -7812,7 +7825,7 @@ function renderMacRunner(m){
   const el=document.getElementById('x-macr'),x=m&&m.mac_runner;if(!el||!x)return;
   const js=x.jobs||[],live=js.filter(macrLive),last=js.find(j=>!macrLive(j)),w=x.week||{};
   let h='<span class="nm">MacBook Pro runner</span>';
-  if(live.length)h+=live.map(j=>`<span style="color:var(--accent)">${MACR_ST[j.result][0]} <b>${macrSince(j.started_at)}</b>${j.step?` &middot; ${esc(j.step)}`:''}</span>`).join('');
+  if(live.length)h+=live.map(j=>`<span style="color:var(--cat-orange)">${MACR_ST[j.result][0]} <b>${macrSince(j.started_at)}</b>${j.step?` &middot; ${esc(j.step)}`:''}</span>`).join('');
   else h+=`<span title="${MACR_IDLE}">No job running</span>`;
   if(last){const s=MACR_ST[last.result];h+=`<span>Last job <b style="color:${s[1]}">${s[0]}</b> ${macrWhat(last,m.repo)} &middot; ${mciDur(last.dur)} &middot; ${mciAgo(last.completed_at)}</span>`}
   if(w.jobs!=null)h+=`<span>7 days <b>${w.jobs}</b> job${w.jobs===1?'':'s'}${w.jobs?`, <b>${w.passed}</b> passed${w.failed?`, <b style="color:var(--crit)">${w.failed}</b> failed`:''}${w.lost?`, <b>${w.lost}</b> without a result`:''}${w.avg_s!=null?`, <b>${mciDur(w.avg_s)}</b> average`:''}`:''}</span>`;
