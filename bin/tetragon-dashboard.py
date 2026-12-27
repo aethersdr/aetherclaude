@@ -2726,6 +2726,14 @@ _ci_head_pr_cache = {}          # head sha -> (PR number or None, when), bounded
 _CI_HEAD_PR_CACHE_MAX = 512
 
 
+def _bot_pr_rejected(event_type, action, payload):
+    """True when one of the bot's own fix PRs was closed without merging."""
+    pr = payload.get('pull_request') or {}
+    return (event_type == 'pull_request' and action == 'closed' and not pr.get('merged')
+            and (pr.get('user') or {}).get('login') == 'aethersdr-agent[bot]'
+            and str((pr.get('head') or {}).get('ref') or '').startswith('aetherclaude/issue-'))
+
+
 def _webhook_gh_get(path):
     """GET api.github.com/repos/<MAIN_CI_REPO>/<path> with an App token
     cached for 45 min (installation tokens live 60)."""
@@ -14741,11 +14749,14 @@ a{{color:#0a6aba}}
             # pushes was dropped here before reaching the CI-conclusion filter,
             # silently disabling the CI-failure explainer for the operator's PRs.
             maint_ci_event = event_type in ('check_run', 'workflow_run')
+            # The maintainer turning down the bot's PR: its branch goes.
+            bot_pr_rejected = _bot_pr_rejected(event_type, action, payload)
             if (sender == 'ten9876' and not is_mention
                     and not maint_eligibility_signal
                     and not maint_issue_opened
                     and not maint_pr_actionable
-                    and not maint_ci_event):
+                    and not maint_ci_event
+                    and not bot_pr_rejected):
                 self.send_response(200); self.end_headers(); self.wfile.write(b'Skipped (maintainer)'); return
             # Skip irrelevant actions
             if event_type == 'issues' and action not in ('opened', 'edited', 'labeled', 'reopened', 'closed'):
@@ -14790,7 +14801,7 @@ a{{color:#0a6aba}}
             # pr-Y or disc-Z. 60s window per key.
             now = time.time()
             last_for_key = _last_webhook_trigger_per_key.get(lock_key, 0)
-            if not is_mention and now - last_for_key < 60:
+            if not is_mention and not bot_pr_rejected and now - last_for_key < 60:
                 self.send_response(200); self.end_headers(); self.wfile.write(b'Debounced'); return
             _last_webhook_trigger_per_key[lock_key] = now
             # All state files are now scoped per lock_key so parallel
