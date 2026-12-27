@@ -652,6 +652,10 @@ except:
 # CLAUDE_TIMEOUT is retained as a backward-compat alias for
 # CLAUDE_HARD_CEILING so existing env overrides still take effect.
 CLAUDE_MAX_IDLE="${CLAUDE_MAX_IDLE:-180}"           # 3 min of silence = stale
+# The author of commits made in a worktree; the host has no git identity.
+BOT_GIT_NAME="aethersdr-agent[bot]"
+BOT_GIT_EMAIL="aethersdr-agent@users.noreply.github.com"
+
 # A shell command writes nothing to the transcript until it ends. Claude Code
 # stops one after 10 minutes at most, so silence while one runs gets longer.
 CLAUDE_MAX_COMMAND_IDLE="${CLAUDE_MAX_COMMAND_IDLE:-660}"
@@ -861,6 +865,8 @@ run_claude() {
             OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta OTEL_METRIC_EXPORT_INTERVAL=5000 \
             OTEL_BSP_SCHEDULE_DELAY=2000 \
             OTEL_SERVICE_NAME=aetherclaude-agent \
+            GIT_AUTHOR_NAME="$BOT_GIT_NAME" GIT_AUTHOR_EMAIL="$BOT_GIT_EMAIL" \
+            GIT_COMMITTER_NAME="$BOT_GIT_NAME" GIT_COMMITTER_EMAIL="$BOT_GIT_EMAIL" \
             CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=$((CLAUDE_BACKGROUND_WAIT * 1000)) \
             OTEL_RESOURCE_ATTRIBUTES="aetherclaude.trace_id=${AETHER_TRACE_ID:-none},aetherclaude.run=${LOCK_KEY:-none}" \
             claude -p "$prompt" \
@@ -1167,6 +1173,14 @@ report_fix_failure() {
     post_bot_comment "/repos/${REPO}/issues/${number}/comments" "$fresh_token" \
         "$(jq -n --arg r "$reason" '{body: ("Claude here. I tried to fix this issue but have no PR to show for it. " + $r + "\n\nI will not retry on my own. To start a new attempt, a maintainer can remove the `aetherclaude-eligible` label and add it again.")}')" \
         issue_comment > /dev/null 2>&1 || true
+}
+
+# The branch's first commit is the fix; audit and build repairs come after it.
+# Prints that commit's hash, or HEAD when there is none.
+fix_commit() {
+    local first
+    first=$(git -C "$1" rev-list --reverse main..HEAD 2>/dev/null | sed -n 1p) || true
+    echo "${first:-HEAD}"
 }
 
 # Keep what a stopped fix run had written but not committed: the worktree is
@@ -2813,14 +2827,12 @@ work that is already merged."
                     # — useful sample but misleading without the count.
                     touched_files=$(git -C "$WORKTREE" status --porcelain 2>/dev/null | awk '{print $2}' | head -3 | tr '\n' ' ' | sed 's/ $//')
                     log "Issue #${number} — Claude edited ${touched_count} file(s) [${touched_files}…] but didn't commit; salvaging"
+                    git -C "$WORKTREE" add -A 2>/dev/null
                     git -C "$WORKTREE" \
-                        -c user.name="aethersdr-agent[bot]" \
-                        -c user.email="aethersdr-agent@users.noreply.github.com" \
-                        add -A 2>/dev/null
-                    git -C "$WORKTREE" \
-                        -c user.name="aethersdr-agent[bot]" \
-                        -c user.email="aethersdr-agent@users.noreply.github.com" \
-                        commit --quiet -m "Fix #${number} (recovered after Claude Code exited before committing)" 2>/dev/null
+                        -c user.name="$BOT_GIT_NAME" \
+                        -c user.email="$BOT_GIT_EMAIL" \
+                        commit --quiet -m "Fix: ${title} (#${number})" \
+                        -m "Committed by the orchestrator: the run ended before its own commit." 2>/dev/null
                     commit_count=$(git -C "$WORKTREE" log main..HEAD --oneline 2>/dev/null | wc -l)
                 fi
 
@@ -2921,7 +2933,7 @@ work that is already merged."
             # so the resulting commit shows verified status. Replaces the
             # plain `git push` (which would push unsigned local commits).
             local commit_msg
-            commit_msg=$(git -C "$WORKTREE" log -1 --format=%B 2>/dev/null || echo "Fix issue #${number}")
+            commit_msg=$(git -C "$WORKTREE" log -1 --format=%B "$(fix_commit "$WORKTREE")" 2>/dev/null || echo "Fix issue #${number}")
             log "Pushing branch ${branch} as signed commit via API"
             local commit_result commit_exit
             # `|| true` is LOAD-BEARING under `set -euo pipefail`. The
@@ -2974,16 +2986,21 @@ work that is already merged."
 
             # ORCHESTRATOR: Create PR
             log "Creating PR for issue #${number}"
-            local pr_title commit_subject changed_files diff_stat pr_body_file
-            pr_title=$(git -C "$WORKTREE" log -1 --format=%s 2>/dev/null || true)
+            local pr_title commit_subject commit_text later_commits changed_files diff_stat pr_body_file
+            pr_title=$(git -C "$WORKTREE" log -1 --format=%s "$(fix_commit "$WORKTREE")" 2>/dev/null || true)
+            commit_text=$(git -C "$WORKTREE" log -1 --format=%b "$(fix_commit "$WORKTREE")" 2>/dev/null | grep -viE '^(co-authored-by|signed-off-by):' || true)
+            later_commits=$(git -C "$WORKTREE" log --reverse --format='- %s' "$(fix_commit "$WORKTREE")..HEAD" 2>/dev/null || true)
             commit_subject="$pr_title"
             changed_files=$(git -C "$WORKTREE" diff --name-only main 2>/dev/null | head -30 || true)
             diff_stat=$(git -C "$WORKTREE" diff --stat main 2>/dev/null | tail -5 || true)
             pr_body_file="/tmp/pr-body-${number}.txt"
-            ISSUE_NUMBER="$number" COMMIT_SUBJECT="$commit_subject"             CHANGED_FILES="$changed_files" DIFF_STAT="$diff_stat" BUILD_REPORT="$FIX_BUILD_REPORT" python3 - > "$pr_body_file" <<'PYEOF'
+            ISSUE_NUMBER="$number" COMMIT_SUBJECT="$commit_subject" COMMIT_TEXT="$commit_text" LATER_COMMITS="$later_commits" CHANGED_FILES="$changed_files" DIFF_STAT="$diff_stat" BUILD_REPORT="$FIX_BUILD_REPORT" python3 - > "$pr_body_file" <<'PYEOF'
 import os
 issue = os.environ["ISSUE_NUMBER"]
-subject = os.environ.get("COMMIT_SUBJECT", "See commit history")
+parts = [os.environ.get("COMMIT_SUBJECT", "See commit history"), os.environ.get("COMMIT_TEXT", "").strip()]
+if os.environ.get("LATER_COMMITS", "").strip():
+    parts.append("Added after the fix:\n" + os.environ["LATER_COMMITS"].strip())
+changed = "\n\n".join(p for p in parts if p)
 files_raw = os.environ.get("CHANGED_FILES", "")
 stat = os.environ.get("DIFF_STAT", "")
 file_lines = "\n".join(f"- `{f}`" for f in files_raw.strip().split("\n") if f.strip())
@@ -2993,7 +3010,7 @@ Fixes #{issue}
 
 ### What was changed
 
-{subject}
+{changed}
 
 ### Files modified
 
