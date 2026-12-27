@@ -51,7 +51,15 @@ class Api:
 
 class MacRunner(unittest.TestCase):
     def test_not_counted_as_hosted(self):
-        self.assertIsNone(td._active_jobs_os([LABEL]))
+        for jid, label, action in ((1, LABEL, 'in_progress'), (2, LABEL, 'queued'), (3, 'macos-15', 'in_progress')):
+            td.active_jobs_webhook({'action': action, 'workflow_job': {
+                'id': jid, 'run_id': jid, 'name': f'job{jid}', 'labels': [label],
+                'created_at': '2026-12-26T17:00:00Z', 'started_at': '2026-12-26T17:05:00Z'}}, now=NOW)
+        s = td.active_jobs_summary(NOW)
+        self.assertEqual((s['active'], s['queued'], s['by_os']['macos']['active'], s['macos_waits']['jobs'], s['waits']['jobs']), (1, 0, 1, 1, 1))
+        self.assertEqual([j['name'] for j in s['jobs']], ['job3'])
+        self.assertEqual([j['name'] for j in s['macbook_jobs']], ['job1'])
+        self.assertIsNone(td._active_jobs_os(['self-hosted', 'linux']))
         self.assertEqual(td._active_jobs_os(['macos-15']), 'macos')
         self.assertEqual(td._active_jobs_os(['ubuntu-latest']), 'linux')
 
