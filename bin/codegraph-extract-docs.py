@@ -313,6 +313,7 @@ def call_claude(prompt: str, timeout: int = 600) -> dict | None:
             [
                 CLAUDE_BIN, '--print',
                 '--model', CLAUDE_MODEL,
+                '--effort', 'low',
                 '--output-format', 'json',
                 '--json-schema', json.dumps(JSON_SCHEMA),
                 '--max-budget-usd', str(MAX_BUDGET_USD),
