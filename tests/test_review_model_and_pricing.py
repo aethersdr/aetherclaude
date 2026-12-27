@@ -108,6 +108,7 @@ class ReviewModelTests(unittest.TestCase):
                 'AC_STATE="$HOME/state"',
                 'CLAUDE_ALLOWED_TOOLS_DEFAULT=Read,Glob,Grep',
                 'CLAUDE_HARD_CEILING=60; CLAUDE_MAX_IDLE=60; CLAUDE_BACKGROUND_WAIT=60',
+                'BOT_GIT_NAME=bot; BOT_GIT_EMAIL=bot@example.com',
                 'log() { :; }',
                 'log_galileo_run() { :; }',
                 *([f'otel_traceparent() {{ echo {shlex.quote(traceparent)}; }}'] if traceparent else []),
