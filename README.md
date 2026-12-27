@@ -26,8 +26,8 @@ when the tunnel stops delivering webhooks. Each cycle:
 All Claude invocation paths explicitly select `claude-opus-5-6`: the main
 orchestrator (triage, implementation, reviews, CI explanations, duplicate
 checks, mentions, and security-audit passes), batch and stale triage,
-release notes, evaluation, and codegraph document extraction. The main
-orchestrator keeps `--effort medium`. The read-only security-audit subagent
+release notes, evaluation, and codegraph document extraction. All of them
+pass `--effort low`. The read-only security-audit subagent
 inherits the invoking model. Opus 5.6 is tested with Claude Code 2.1.346
 (`claude --version`); 2.1.354 is the first release that lists it.
 

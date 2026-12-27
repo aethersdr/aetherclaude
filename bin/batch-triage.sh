@@ -142,6 +142,7 @@ run_claude() {
         HOME="$HOME" PATH="$PATH" \
         claude -p "$prompt" \
             --model claude-opus-5-6 \
+            --effort low \
             --setting-sources user \
             --strict-mcp-config \
             --permission-mode bypassPermissions \

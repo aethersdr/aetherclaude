@@ -133,10 +133,10 @@ class ReviewModelTests(unittest.TestCase):
         self.assertEqual(args[args.index('--model') + 1], 'claude-opus-5-6')
         self.assertEqual(args[args.index('--allowedTools') + 1], 'Read,Glob,Grep')
 
-    def test_model_switch_preserves_effort_and_tools(self):
+    def test_orchestrator_effort_and_tools(self):
         args = self.run_wrapper([])
         self.assertEqual(args[args.index('--model') + 1], 'claude-opus-5-6')
-        self.assertEqual(args[args.index('--effort') + 1], 'medium')
+        self.assertEqual(args[args.index('--effort') + 1], 'low')
         self.assertEqual(args[args.index('--allowedTools') + 1], 'Read,Glob,Grep')
         self.assertIn('--strict-mcp-config', args)
         self.assertIn('--disallowedTools', args)
@@ -192,6 +192,7 @@ class ReviewModelTests(unittest.TestCase):
                 self.assertIsNotNone(invocation)
                 self.assertEqual(re.findall(r'--model\s+(\S+)', invocation.group()),
                                  ['claude-opus-5-6'])
+                self.assertEqual(re.findall(r'--effort\s+(\S+)', invocation.group()), ['low'])
 
     def test_python_paths_pass_pinned_model_to_cli(self):
         codegraph = ast.parse((ROOT / 'bin/codegraph-extract-docs.py').read_text())
@@ -207,6 +208,7 @@ class ReviewModelTests(unittest.TestCase):
         index = next(i for i, arg in enumerate(args)
                      if isinstance(arg, ast.Constant) and arg.value == '--model')
         self.assertEqual(args[index + 1].id, 'CLAUDE_MODEL')
+        self.assertIn("'--effort', 'low'", ast.unparse(call))
         source = (ROOT / 'bin/run-eval.sh').read_text().split("<<'PY'\n", 1)[1].rsplit('\nPY', 1)[0]
         tree = ast.parse(source)
         call = next(node for node in ast.walk(tree)
@@ -216,6 +218,7 @@ class ReviewModelTests(unittest.TestCase):
         index = next(i for i, arg in enumerate(args)
                      if isinstance(arg, ast.Constant) and arg.value == '--model')
         self.assertEqual(ast.literal_eval(args[index + 1]), 'claude-opus-5-6')
+        self.assertIn("'--effort', 'low'", ast.unparse(call))
 
     def test_agent_manifest_matches_runtime_model(self):
         manifest = json.loads((ROOT / 'aetherclaude.oasf.json').read_text())
