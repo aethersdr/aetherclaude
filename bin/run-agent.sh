@@ -1183,6 +1183,32 @@ fix_commit() {
     echo "${first:-HEAD}"
 }
 
+# Delete the branch of the bot's own PR once it was closed without merging;
+# GitHub does that itself for merged PRs. Only a branch that still ends at the
+# PR's last commit goes, so the PR page can restore all of it.
+skill_delete_rejected_branch() {
+    local token="$1" number="${LOCK_KEY#pr-}" pr ref sha tip open_prs result
+    [[ "$LOCK_KEY" =~ ^pr-[0-9]+$ ]] || return 0
+    pr=$(github_api GET "/repos/${REPO}/pulls/${number}" "$token")
+    ref=$(echo "$pr" | jq -r --arg repo "$REPO" 'select(.state == "closed" and .merged_at == null
+        and .user.login == "aethersdr-agent[bot]" and .head.repo.full_name == $repo) | .head.ref' 2>/dev/null || true)
+    [[ "$ref" =~ ^aetherclaude/issue-[0-9]+(-v[0-9]+)?$ ]] || return 0
+    sha=$(echo "$pr" | jq -r '.head.sha')
+    tip=$(github_api GET "/repos/${REPO}/git/ref/heads/${ref}" "$token" | jq -r '.object.sha // empty' 2>/dev/null || true)
+    [ -n "$tip" ] || return 0
+    open_prs=$(github_api GET "/repos/${REPO}/pulls?state=open&head=${REPO%%/*}:${ref}" "$token" | jq 'length' 2>/dev/null || echo unknown)
+    if [ "$tip" != "$sha" ] || [ "$open_prs" != "0" ]; then
+        log "PR #${number} — closed without merging; keeping branch ${ref} (newer commits or another open PR)"
+        return 0
+    fi
+    result=$(github_api DELETE "/repos/${REPO}/git/refs/heads/${ref}" "$token")
+    if [ -z "$result" ]; then
+        log "PR #${number} — closed without merging; deleted branch ${ref}"
+    else
+        log "WARNING: PR #${number} — could not delete branch ${ref}: $(echo "$result" | jq -r '.message // .error // "unknown"' 2>/dev/null || true)"
+    fi
+}
+
 # Keep what a stopped fix run had written but not committed: the worktree is
 # deleted next. Prints the patch file, or nothing when there was no change.
 save_uncommitted_work() {
@@ -3466,6 +3492,7 @@ run_process_issues=0
 run_explain_ci=0
 run_review_prs=0
 run_detect_duplicates=0
+run_delete_branch=0
 
 case "$TRIGGER_EVENT" in
     issues)
@@ -3501,9 +3528,9 @@ case "$TRIGGER_EVENT" in
             # PR closed — could be merge or rejection. The retry-context
             # path inside skill_process_issues will pick up rejected PRs
             # next time the issue runs through the pipeline; for merges,
-            # the implement state already cleaned up. No skills needed
-            # here — just record the event for observability.
-            :
+            # the implement state already cleaned up. All that is left is
+            # the branch of a bot PR that was turned down.
+            run_delete_branch=1
         else
             # New / sync / reopened PR. Welcome (in case it's their first
             # PR) + PR review.
@@ -3570,6 +3597,7 @@ case "$TRIGGER_EVENT" in
 esac
 
 # Quick skills (no Claude Code, template-based)
+[ "$run_delete_branch" = "1" ] && otel_step "skill delete_rejected_branch" skill_delete_rejected_branch "$APP_TOKEN"
 [ "$run_first_timers" = "1" ] && otel_step "skill welcome_first_timers" skill_welcome_first_timers "$APP_TOKEN"
 [ "$run_bug_reports" = "1" ] && otel_step "skill check_bug_reports" skill_check_bug_reports "$APP_TOKEN"
 
