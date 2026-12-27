@@ -655,16 +655,32 @@ CLAUDE_MAX_IDLE="${CLAUDE_MAX_IDLE:-180}"           # 3 min of silence = stale
 # A shell command writes nothing to the transcript until it ends. Claude Code
 # stops one after 10 minutes at most, so silence while one runs gets longer.
 CLAUDE_MAX_COMMAND_IDLE="${CLAUDE_MAX_COMMAND_IDLE:-660}"
+# A background command's call returns at once and Claude then waits in silence
+# for the completion notice. Claude Code stops waiting after this long and ends
+# the command; the watchdog allows a minute more.
+CLAUDE_BACKGROUND_WAIT="${CLAUDE_BACKGROUND_WAIT:-1800}"
 CLAUDE_HARD_CEILING="${CLAUDE_HARD_CEILING:-${CLAUDE_TIMEOUT:-3600}}"  # 60 min absolute
 
-# True while a shell command of this session, or of one of its subagents, has
-# no result yet. Arguments: the transcript and the subagents directory.
+# Which shell command of this session, or of one of its subagents, is still
+# running: "background" (started, no completion notice yet), "command" (no
+# result yet) or "none". Arguments: the transcript and the subagents directory.
 command_running() {
-    { cat "$1"; find "$2" -type f -name '*.jsonl' -exec cat {} + || true; } 2>/dev/null | jq -en '
-        [inputs | .message.content? | arrays | .[] | objects] as $blocks
-        | [$blocks[] | select(.type == "tool_use" and .name == "Bash") | .id]
-          - [$blocks[] | select(.type == "tool_result") | .tool_use_id]
-        | length > 0' >/dev/null 2>&1
+    { cat "$1"; find "$2" -type f -name '*.jsonl' -exec cat {} + || true; } 2>/dev/null | jq -rn '
+        def text: if type == "array" then map(.text? // "") | join("\n") else tostring end;
+        [inputs | objects] as $rows
+        | [$rows[] | .message.content? | arrays | .[] | objects] as $blocks
+        | [$blocks[] | select(.type == "tool_use" and .name == "Bash") | .id] as $calls
+        | [$rows[] | (.toolUseResult? | objects | .backgroundTaskId? // empty) as $task
+           | .message.content? | arrays | .[] | objects | select(.type == "tool_result") | .tool_use_id]
+          + [$blocks[] | select(.type == "tool_result")
+             | select(.content | text | startswith("Command running in background with ID: ")) | .tool_use_id]
+          as $background
+        | [($rows[] | .content?, .message.content?), ($blocks[] | .text?) | strings
+           | select(startswith("<task-notification>"))
+           | scan("<tool-use-id>([^<]+)</tool-use-id>") | .[]] as $ended
+        | if ($calls - ($calls - $background)) - $ended != [] then "background"
+          elif $calls - [$blocks[] | select(.type == "tool_result") | .tool_use_id] != [] then "command"
+          else "none" end' 2>/dev/null || echo none
 }
 
 # Default tool surface — used by all skills that legitimately write code
@@ -845,6 +861,7 @@ run_claude() {
             OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta OTEL_METRIC_EXPORT_INTERVAL=5000 \
             OTEL_BSP_SCHEDULE_DELAY=2000 \
             OTEL_SERVICE_NAME=aetherclaude-agent \
+            CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=$((CLAUDE_BACKGROUND_WAIT * 1000)) \
             OTEL_RESOURCE_ATTRIBUTES="aetherclaude.trace_id=${AETHER_TRACE_ID:-none},aetherclaude.run=${LOCK_KEY:-none}" \
             claude -p "$prompt" \
                 --model claude-opus-5-6 \
@@ -916,8 +933,11 @@ run_claude() {
                     [ -n "$sub_mtime" ] && [ "$sub_mtime" -gt "$last_mtime" ] && last_mtime=$sub_mtime
                 fi
                 local idle=$((hb_now - last_mtime)) max_idle=$CLAUDE_MAX_IDLE
-                if [ "$idle" -gt "$max_idle" ] && command_running "$active_jsonl" "$sub_dir"; then
-                    max_idle=$CLAUDE_MAX_COMMAND_IDLE
+                if [ "$idle" -gt "$max_idle" ]; then
+                    case "$(command_running "$active_jsonl" "$sub_dir")" in
+                        background) max_idle=$((CLAUDE_BACKGROUND_WAIT + 60)) ;;
+                        command) max_idle=$CLAUDE_MAX_COMMAND_IDLE ;;
+                    esac
                 fi
                 if [ "$idle" -gt "$max_idle" ]; then
                     log "STALE: Claude Code no tool activity for ${idle}s (PID $claude_pid, elapsed ${hb_elapsed}s), killing"
@@ -1135,6 +1155,27 @@ remove_label() {
     local encoded_label
     encoded_label=$(python3 -c "import urllib.parse; print(urllib.parse.quote('${label}'))")
     github_api DELETE "/repos/${REPO}/issues/${issue_number}/labels/${encoded_label}" "$token" > /dev/null 2>&1
+}
+
+# A fix run ended without a PR: say so on the issue and take the active label
+# off, so the issue doesn't look as if work were still going on.
+# Arguments: the issue number and the reason, as a sentence.
+report_fix_failure() {
+    local number="$1" reason="$2" fresh_token
+    fresh_token=$(get_app_token) || return 0
+    remove_label "$number" "claude-active" "$fresh_token" || true
+    post_bot_comment "/repos/${REPO}/issues/${number}/comments" "$fresh_token" \
+        "$(jq -n --arg r "$reason" '{body: ("Claude here. I tried to fix this issue but have no PR to show for it. " + $r + "\n\nI will not retry on my own. To start a new attempt, a maintainer can remove the `aetherclaude-eligible` label and add it again.")}')" \
+        issue_comment > /dev/null 2>&1 || true
+}
+
+# Keep what a stopped fix run had written but not committed: the worktree is
+# deleted next. Prints the patch file, or nothing when there was no change.
+save_uncommitted_work() {
+    local worktree="$1" patch="$2"
+    git -C "$worktree" add -A 2>/dev/null || return 0
+    git -C "$worktree" diff --cached --binary HEAD > "$patch" 2>/dev/null || true
+    if [ -s "$patch" ]; then echo "$patch"; else rm -f "$patch"; fi
 }
 
 # =====================================================================
@@ -2739,6 +2780,11 @@ work that is already merged."
                 log "ERROR: Claude Code failed for issue #${number} (see ${issue_log})"
                 record_action "$number" "implement" "failed" "failure" "Claude Code exited non-zero"
                 set_state "issue_${number}_state" "failed"
+                local saved_patch failure_reason="The run ended with an error before the fix was finished."
+                saved_patch=$(save_uncommitted_work "$WORKTREE" "${issue_log%.log}.patch")
+                [ -n "$saved_patch" ] && log "Issue #${number} — uncommitted work saved to ${saved_patch}"
+                [ "$CLAUDE_WATCHDOG_KILLED" -eq 1 ] && failure_reason="The run was stopped before the fix was finished: it went silent for too long or reached its time limit."
+                report_fix_failure "$number" "$failure_reason"
                 cd "$WORKSPACE"
                 git worktree remove "$WORKTREE" --force 2>/dev/null
                 git branch -D "$branch" 2>/dev/null
@@ -2782,7 +2828,7 @@ work that is already merged."
                     log "WARNING: Issue #${number} — Claude Code ran but made no commits"
                     record_action "$number" "implement" "failed" "failure" "Claude Code made no commits"
                     set_state "issue_${number}_state" "failed"
-                    remove_label "$number" "claude-active" "$token"
+                    report_fix_failure "$number" "The run finished without changing any code."
                     cd "$WORKSPACE"
                     git worktree remove "$WORKTREE" --force 2>/dev/null
                     git branch -D "$branch" 2>/dev/null
@@ -2910,7 +2956,7 @@ work that is already merged."
                 log "ERROR: signed commit failed for issue #${number}: ${err}"
                 record_action "$number" "push_failed" "failed" "failure" "commit-signed.js: ${err}"
                 set_state "issue_${number}_state" "failed"
-                remove_label "$number" "claude-active" "$token"
+                report_fix_failure "$number" "The fix was written and passed its checks, but pushing it to GitHub failed."
                 cd "$WORKSPACE"
                 git worktree remove "$WORKTREE" --force 2>/dev/null
                 git branch -D "$branch" 2>/dev/null

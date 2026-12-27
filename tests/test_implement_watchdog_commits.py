@@ -6,8 +6,10 @@ On 2026-11-12 issue #6972's run committed its fix, went quiet for three
 minutes (its closing summary), and the stall watchdog killed it; the
 orchestrator then failed the issue and deleted the commit. Invariant: a
 watchdog stop after at least one commit continues to validation with a
-clean tree; any other failure, or a stop before any commit, still fails.
+clean tree; any other failure, or a stop before any commit, still fails. A failed run saves its uncommitted work,
+comments on the issue and takes the claude-active label off.
 """
+import json
 import re
 import shutil
 import subprocess
@@ -17,6 +19,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = (ROOT / 'bin/run-agent.sh').read_text()
+HELPERS = [re.search(rf'^{name}\(\) \{{\n.*?^\}}', SCRIPT, re.M | re.S).group()
+           for name in ('report_fix_failure', 'save_uncommitted_work')]
 BLOCK = re.search(r'^            local claude_ok=1\n.*?^            \}\n', SCRIPT, re.M | re.S).group()
 
 
@@ -44,7 +48,10 @@ class WatchdogCommitTests(unittest.TestCase):
     def run_block(self, rc, killed):
         stub = f'run_claude() {{ CLAUDE_WATCHDOG_KILLED={killed}; return {rc}; }}'
         script = '\n'.join([
-            'set -euo pipefail', 'f() {', 'local number=1 issue_log=x codeguard_rules= prompt=p processed=0',
+            'set -euo pipefail', 'REPO=o/r', *HELPERS, 'get_app_token() { echo t; }',
+            'remove_label() { echo "UNLABEL: $1 $2"; }',
+            f'post_bot_comment() {{ printf "%s" "$3" > {self.tmp}/comment.json; }}',
+            'f() {', f'local number=1 issue_log={self.tmp}/issue-1.log codeguard_rules= prompt=p processed=0',
             f'local WORKTREE={self.wt} WORKSPACE={self.tmp} branch=aetherclaude/issue-1',
             'log() { echo "LOG: $1"; }', 'record_action() { :; }', 'set_state() { echo "STATE: $2"; }',
             'git() { if [ "$1" = worktree ] || [ "$1" = branch ]; then echo "GIT: $*"; else command git "$@"; fi; }',
@@ -69,6 +76,23 @@ class WatchdogCommitTests(unittest.TestCase):
         out = self.run_block(1, 1)
         self.assertIn('STATE: failed', out)
         self.assertNotIn('CONTINUED', out)
+
+    def test_failed_run_saves_its_work_and_reports(self):
+        (self.wt / 'new.cpp').write_text('half-done\n')
+        out = self.run_block(1, 1)
+        patch = self.tmp / 'issue-1.patch'
+        self.assertIn('+half-done', patch.read_text())
+        self.assertIn(f'uncommitted work saved to {patch}', out)
+        self.assertIn('UNLABEL: 1 claude-active', out)
+        body = json.loads((self.tmp / 'comment.json').read_text())['body']
+        self.assertIn('was stopped before the fix was finished', body)
+        self.assertIn('`aetherclaude-eligible`', body)
+
+    def test_failed_run_without_changes_leaves_no_patch(self):
+        out = self.run_block(1, 0)
+        self.assertFalse((self.tmp / 'issue-1.patch').exists())
+        self.assertNotIn('saved to', out)
+        self.assertIn('ended with an error', (self.tmp / 'comment.json').read_text())
 
     def test_other_failure_with_commit_still_fails(self):
         self.commit()
