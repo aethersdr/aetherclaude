@@ -107,7 +107,7 @@ class ReviewModelTests(unittest.TestCase):
                 'AC_HOME="$HOME"',
                 'AC_STATE="$HOME/state"',
                 'CLAUDE_ALLOWED_TOOLS_DEFAULT=Read,Glob,Grep',
-                'CLAUDE_HARD_CEILING=60; CLAUDE_MAX_IDLE=60',
+                'CLAUDE_HARD_CEILING=60; CLAUDE_MAX_IDLE=60; CLAUDE_BACKGROUND_WAIT=60',
                 'log() { :; }',
                 'log_galileo_run() { :; }',
                 *([f'otel_traceparent() {{ echo {shlex.quote(traceparent)}; }}'] if traceparent else []),

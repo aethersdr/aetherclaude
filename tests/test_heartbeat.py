@@ -1,7 +1,8 @@
 """Run the real heartbeat loop with a disposable process and an old transcript.
 
 A silent session is stopped as stale. A shell command writes nothing until it
-ends, so silence while one runs is allowed for longer, but not forever.
+ends, so silence while one runs is allowed for longer, but not forever. The same
+holds for a background command until its completion notice arrives.
 """
 import json
 from pathlib import Path
@@ -27,6 +28,16 @@ def result(ident):
     return {'type': 'user', 'message': {'content': [{'type': 'tool_result', 'tool_use_id': ident, 'content': 'ok'}]}}
 
 
+def background(ident, text='Command running in background with ID: b1. Output is being written to: /tmp/x', **extra):
+    return {**result(ident), **extra, 'message': {'content': [
+        {'type': 'tool_result', 'tool_use_id': ident, 'content': text}]}}
+
+
+def notice(ident):
+    return {'type': 'queue-operation', 'operation': 'enqueue', 'content':
+            f'<task-notification>\n<task-id>b1</task-id>\n<tool-use-id>{ident}</tool-use-id>\n</task-notification>'}
+
+
 TEXT = {'type': 'user', 'message': {'content': 'a prompt'}}
 
 
@@ -49,6 +60,7 @@ hb_start=$(($(date +%s) - 120))
 CLAUDE_HARD_CEILING=3600
 CLAUDE_MAX_IDLE=180
 CLAUDE_MAX_COMMAND_IDLE=660
+CLAUDE_BACKGROUND_WAIT=1800
 log() { echo "$1"; }
 sleep() { command sleep 0.1; }
 ''' + RUNNING + r'''
@@ -88,6 +100,24 @@ exit $rc
     def test_command_of_a_subagent_counts(self):
         self.assertFalse(self.watch([TEXT, call('Agent', 'a')], 400, subagent=[call('Bash', 'b')]))
         self.assertTrue(self.watch([TEXT, call('Agent', 'a')], 400, subagent=[call('Bash', 'b'), result('b')]))
+
+    def test_background_command_counts_until_its_notice(self):
+        entries = [TEXT, call('Bash', 'a'), background('a')]
+        self.assertFalse(self.watch(entries, 400))
+        self.assertFalse(self.watch(entries, 1700))
+        self.assertTrue(self.watch(entries, 1900))
+        self.assertTrue(self.watch(entries + [notice('a')], 400))
+        self.assertFalse(self.watch(entries + [call('Bash', 'b'), background('b'), notice('a')], 400))
+
+    def test_command_moved_to_the_background_counts(self):
+        moved = background('a', 'Command timed out and was moved', toolUseResult={'backgroundTaskId': 'b1'})
+        self.assertFalse(self.watch([TEXT, call('Bash', 'a'), moved], 1700))
+        self.assertTrue(self.watch([TEXT, call('Bash', 'a'), moved, notice('a')], 400))
+
+    def test_text_about_background_commands_does_not_count(self):
+        quoted = background('a', 'log: Command running in background with ID: b1')
+        self.assertTrue(self.watch([TEXT, call('Bash', 'a'), quoted], 400))
+        self.assertTrue(self.watch([TEXT, call('Read', 'a'), background('a')], 400))
 
 
 if __name__ == '__main__':
