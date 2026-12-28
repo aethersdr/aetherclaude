@@ -1,0 +1,12 @@
+[Unit]
+Description=The agent's folders for the dashboard's account
+RequiresMountsFor=/srv/aetherclaude /home/aetherclaude
+After=systemd-sysusers.service systemd-tmpfiles-setup.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+RuntimeDirectory=ac-dashboard
+RuntimeDirectoryMode=0700
+ExecStart=/usr/bin/bash /srv/aetherclaude/repo/bin/dashboard-mounts.sh up
+ExecStop=/usr/bin/bash /srv/aetherclaude/repo/bin/dashboard-mounts.sh down

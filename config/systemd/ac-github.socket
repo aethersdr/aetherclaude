@@ -8,6 +8,7 @@ SocketGroup=aetherclaude
 SocketMode=0660
 Accept=yes
 MaxConnections=32
+RemoveOnStop=yes
 
 [Install]
 WantedBy=sockets.target
