@@ -10,6 +10,7 @@ administrator approved on this host, so the account that sends requests can
 neither start a batch by itself nor add a key.
 
   sudo python3 -I /usr/local/lib/aetherclaude/dispatch.py --approve-passkey
+  sudo python3 -I /usr/local/lib/aetherclaude/dispatch.py --link-passkey
   sudo python3 -I /usr/local/lib/aetherclaude/dispatch.py --remove-passkeys
 """
 import base64
@@ -36,7 +37,7 @@ PENDING_SECONDS = 15 * 60
 MAX_PENDING = 50
 MAX_REQUEST = 8192
 REVIEWER_TOKEN = Path('/etc/aetherclaude/reviewer-token')
-REVIEW_MODELS = ('claude-opus-5-6', 'claude-sonnet-5-6', 'claude-fable-5-2', 'claude-haiku-5-5')
+REVIEW_MODELS = ('claude-opus-5-6', 'claude-fable-5-2')
 REVIEW_EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max')
 
 
@@ -85,6 +86,7 @@ def state():
         fcntl.flock(lock, fcntl.LOCK_EX)
         data = json.loads(path.read_text()) if path.exists() else {
             'secret': os.urandom(32).hex(), 'keys': {}, 'pending': {}, 'used': {}}
+        data.setdefault('logins', {})
         before = json.dumps(data)
         yield data
         if json.dumps(data) != before or not path.exists():
@@ -166,10 +168,13 @@ def register(payload, now):
 
 
 def check_passkey(msg, now, purpose=''):
+    """Raise unless an approved passkey signed this; return its GitHub login, or None."""
     with state() as data:
         der = decode(data['keys'][msg['id']])
         auth = check_response(data, msg, 'webauthn.get', now, purpose)
+        login = data['logins'].get(msg['id'])
     verify(der, decode(msg['signature']), auth + hashlib.sha256(decode(msg['client'])).digest())
+    return login
 
 
 def review_request(text):
@@ -187,7 +192,7 @@ def active(unit):
                           text=True, check=True, timeout=8).stdout.strip() not in ('inactive', 'failed')
 
 
-def start_review(review, payload, now):
+def start_review(review, payload, login, now):
     """Record what was approved, for the service that posts the review, and start the run."""
     unit = f"ac-run@review-{review['pr']}.service"
     if not REVIEWER_TOKEN.is_file():
@@ -196,7 +201,7 @@ def start_review(review, payload, now):
         return 'running'
     folder = STATE_DIR / 'reviews'
     folder.mkdir(mode=0o700, exist_ok=True)
-    grant = {**review, 'id': hashlib.sha256(payload.encode()).hexdigest()[:16], 'at': now}
+    grant = {**review, 'by': login, 'id': hashlib.sha256(payload.encode()).hexdigest()[:16], 'at': now}
     replace(folder / f"{review['pr']}.json", json.dumps(grant))
     start(unit)
     return 'queued'
@@ -222,42 +227,67 @@ def handle(request, now):
             return register(payload, now)
         msg = json.loads(decode(payload))
         review = review_request(msg['request']) if job == 'special-review' else None
-        check_passkey(msg, now, msg['request'] if review else 'admin-login' if job == 'admin-login' else '')
+        login = check_passkey(msg, now, msg['request'] if review else 'admin-login' if job == 'admin-login' else '')
     except Exception as e:
         print(f'{job} refused: {type(e).__name__}', file=sys.stderr)
         return 'refused'
+    if job != 'batch-triage' and not login:
+        return f"unlinked {msg['id'][:8]}"
     if job == 'admin-login':
-        return 'signed-in'
+        return f'signed-in {login}'
     if review:
-        return start_review(review, payload, now)
+        return start_review(review, payload, login, now)
     if active(BATCH_UNIT):
         return 'running'
     start(BATCH_UNIT)
     return 'queued'
 
 
+def ask_login():
+    login = input('GitHub login of its owner: ').strip()
+    if not re.fullmatch(r'[A-Za-z0-9](?:-?[A-Za-z0-9]){0,38}', login):
+        sys.exit('That is not a GitHub login. Nothing was changed.')
+    return login
+
+
+def link_passkey():
+    """Say whose passkey an approved one is. The console shows the ID when it doesn't know."""
+    with state() as data:
+        for key in data['keys']:
+            print(f"{key[:8]}  {data['logins'].get(key, 'not linked')}")
+    start_of_id, login = input('Passkey ID: ').strip(), ask_login()
+    with state() as data:
+        found = [k for k in data['keys'] if len(start_of_id) >= 8 and k.startswith(start_of_id)]
+        if len(found) != 1:
+            sys.exit('No passkey, or more than one, has that ID. Nothing was changed.')
+        data['logins'][found[0]] = login
+    print(f'Passkey linked to {login}.')
+
+
 def approve_passkey():
-    code = input('Code shown in the browser: ').strip().upper()
+    code, login = input('Code shown in the browser: ').strip().upper(), ask_login()
     with state() as data:
         key = data['pending'].get(code)
         if not key or key['until'] < time.time():
             sys.exit('No passkey with that code is waiting. Nothing was changed.')
         del data['pending'][code]
         data['keys'][key['id']] = key['key']
-        print(f"Passkey approved. {len(data['keys'])} in total.")
+        data['logins'][key['id']] = login
+        print(f"Passkey approved for {login}. {len(data['keys'])} in total.")
 
 
 def remove_passkeys():
     with state() as data:
         print(f"Removed {len(data['keys'])} passkey(s).")
-        data.update(keys={}, pending={})
+        data.update(keys={}, pending={}, logins={})
 
 
 if __name__ == '__main__':
-    commands = {'--approve-passkey': approve_passkey, '--remove-passkeys': remove_passkeys}
+    commands = {'--approve-passkey': approve_passkey, '--link-passkey': link_passkey,
+                '--remove-passkeys': remove_passkeys}
     if sys.argv[1:]:
         if len(sys.argv) != 2 or sys.argv[1] not in commands:
-            sys.exit('usage: dispatch.py [--approve-passkey | --remove-passkeys]')
+            sys.exit('usage: dispatch.py [--approve-passkey | --link-passkey | --remove-passkeys]')
         commands[sys.argv[1]]()
         sys.exit()
     with socket.socket(fileno=0) as client:

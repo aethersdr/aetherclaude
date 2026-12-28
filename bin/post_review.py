@@ -7,8 +7,8 @@
   post_review.py set-token                    store the reviewer's token (as root)
 
 The agent runs the first two. Posting happens in its own service and account,
-with a token the agent cannot read, and only for the PR and commit that a
-maintainer approved with a passkey (the grant, written by dispatch.py). Each
+with a token the agent cannot read, and only for the PR and commit that the
+PR's author approved with a passkey (the grant, written by dispatch.py). Each
 grant is used once.
 """
 import json
@@ -171,6 +171,8 @@ def post(gql, grant, verdict, now, claim):
         raise Stop('The PR is closed, a draft, or not aimed at main.')
     if login(pr) in OWN_AUTHORS:
         raise Stop('AetherClaude does not review its own PRs.')
+    if login(pr).lower() != str(grant.get('by')).lower():
+        raise Stop('Only the PR author can start its special review.')
     if pr['headRefOid'] != grant['sha']:
         raise Stop('New commits arrived during the review. Start it again for the new version.')
     judged = {i['id']: i for i in verdict['items']}
@@ -180,7 +182,7 @@ def post(gql, grant, verdict, now, claim):
     body = verdict['body']
     if verdict['items']:
         body += '\n\n### Earlier change requests and open threads\n\n' + item_lines(verdict['items'])
-    body += '\n\n<sub>Special review of ' + grant['sha'][:10] + ', started by a maintainer.</sub>'
+    body += '\n\n<sub>Special review of ' + grant['sha'][:10] + f", started by the PR author, {grant['by']}.</sub>"
     if SECRET.search(body) or len(body) > MAX_BODY:
         raise Stop('The review text is too long or contains a credential.')
     claim()

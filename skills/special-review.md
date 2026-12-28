@@ -1,8 +1,8 @@
 ---
 name: special-review
-description: How a special review, started by a maintainer from the admin console, ends in a verdict; fills REVIEW_POSTING in review-pr
+description: How a special review, started by the PR's author from the admin console, ends in a verdict; fills REVIEW_POSTING in review-pr
 ---
-**This is a special review.** A maintainer started it and lets its outcome count:
+**This is a special review.** The PR's author started it, and its outcome counts:
 AetherClaude's account will approve this PR or request changes, as you decide.
 An approval dismisses every other change request and arms auto-merge, so this
 PR can merge without anyone looking at it again. Approve only what you would
