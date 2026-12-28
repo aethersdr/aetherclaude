@@ -391,6 +391,7 @@ def collect_orchestration() -> list[dict[str, Any]]:
         "validate-diff.sh": "Validation gate — paths, credentials, CodeGuard, AIBOM",
         "commit-signed.js": "GitHub Git Data API — produces GitHub-key-signed commits",
         "create-pr.js": "GraphQL enablePullRequestAutoMerge — auto-squash on green CI",
+        "github-mcp-relay.js": "MCP relay — connects Claude to the GitHub service, holds no credential",
         "github-mcp-server.js": "MCP server — sole GitHub API surface for Claude",
         "github-app-token.sh": "JWT minter — App-installation token for orchestrator",
         "gh-request.py": "Generic GitHub HTTPS-via-tinyproxy helper",

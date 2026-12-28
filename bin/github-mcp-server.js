@@ -3,6 +3,10 @@
  * AetherClaude GitHub MCP Server v3
  * SECURITY: All HTTP requests use Node.js native https module.
  * No subprocess calls for API requests. Credentials never in process args.
+ *
+ * On the Linux host it runs as ac-github@.service, under its own account: one
+ * process per agent run, talking through a socket to bin/github-mcp-relay.js.
+ * systemd hands it the App key; the agent's account sees only the tools.
  */
 const http = require('http');
 const https = require('https');
@@ -13,9 +17,11 @@ const { execFileSync } = require('child_process');
 const UPSTREAM_REPO = 'aethersdr/AetherSDR';
 const FORK_OWNER = 'AetherClaude';
 const HOME = require('os').homedir();
-const ENV_FILE = `${HOME}/.env`;
-const APP_KEY_FILE = `${HOME}/.github-app-key.pem`;
-const AUDIT_LOG = process.platform === 'linux' ? '/srv/aetherclaude/logs/mcp-audit.log' : `${HOME}/logs/mcp-audit.log`;
+const SERVICE = process.env.AC_GITHUB_SERVICE === '1';
+const CREDS = process.env.CREDENTIALS_DIRECTORY;
+const ENV_FILE = SERVICE ? `${CREDS}/env` : `${HOME}/.env`;
+const APP_KEY_FILE = SERVICE ? `${CREDS}/app-key` : `${HOME}/.github-app-key.pem`;
+const AUDIT_LOG = SERVICE ? `${process.env.LOGS_DIRECTORY}/mcp-audit.log` : process.platform === 'linux' ? '/srv/aetherclaude/logs/mcp-audit.log' : `${HOME}/logs/mcp-audit.log`;
 const PROXY = process.env.HTTPS_PROXY || 'http://127.0.0.1:8888';
 const MAX_COMMENT_LENGTH = 32000;  // GitHub accepts up to 65536
 const MAX_PR_BODY_LENGTH = 8000;
@@ -84,7 +90,11 @@ function validateContent(text, maxLen) {
 // bot-authored post. Failures are swallowed — we never block a post on
 // cost-tracking; the caller still sends the bare body. kind ∈
 // {issue_comment, pr_review, pr_description, discussion_comment}.
+// In the service the relay has added the footer, because the usage records
+// belong to the agent's account. The text is cleaned again here, and a post
+// that can't be cleaned is not sent.
 function attachCostFooter(body, kind, target) {
+    if (SERVICE) return execFileSync(`${__dirname}/bot-cost.py`, ['scrub'], { input: String(body), encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] });
     try {
         return execFileSync(`${HOME}/bin/bot-cost.py`, [
             'wrap',
@@ -97,6 +107,7 @@ function attachCostFooter(body, kind, target) {
     }
 }
 function backfillCostUrl(target, urlStr) {
+    if (SERVICE) return;
     try {
         execFileSync(`${HOME}/bin/bot-cost.py`, [
             'backfill-url', '--target', target, '--url', urlStr,
@@ -237,7 +248,7 @@ async function handleToolCall(name, args) {
                 r=await ghAPI('POST',`/repos/${UPSTREAM_REPO}/pulls/${args.pr_number}/reviews`,{body:folded,event:'COMMENT'},t);
             }
             backfillCostUrl(`pr:${args.pr_number}`,r.html_url||'');
-            result=JSON.stringify({id:r.id,state:r.state,inline_comments:fallback?0:commentsRV.length,fallback});
+            result=JSON.stringify({id:r.id,url:r.html_url,state:r.state,inline_comments:fallback?0:commentsRV.length,fallback});
             break;
         }
         case 'list_pr_files': { const f=await ghAPI('GET',`/repos/${UPSTREAM_REPO}/pulls/${args.pr_number}/files?per_page=100`,null,t); result=JSON.stringify(f.map(x=>({filename:x.filename,status:x.status,additions:x.additions,deletions:x.deletions,changes:x.changes,patch:x.patch?x.patch.substring(0,2000):null}))); break; }
@@ -302,9 +313,19 @@ async function otelStopAndExit(code){
 if(otelApi){ process.stdin.on('end',()=>otelStopAndExit(0)); process.on('SIGTERM',()=>otelStopAndExit(0)); }
 
 // --- MCP stdio ---
-let buf='';
+// The service's first line names the run, so that its calls join the run's trace.
+function setContext(line){
+    let c={}; try{c=JSON.parse(line).context||{}}catch{}
+    if(/^[0-9a-f-]{36}$/.test(c.trace_id)) process.env.AETHER_TRACE_ID=c.trace_id;
+    if(/^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/.test(c.traceparent)) process.env.TRACEPARENT=c.traceparent;
+}
+if(SERVICE){
+    try { if(fs.statSync(AUDIT_LOG).size>50*1024*1024) fs.renameSync(AUDIT_LOG,AUDIT_LOG+'.1'); } catch {}
+    process.stdin.on('error',()=>process.exit(0)); process.stdout.on('error',()=>process.exit(0));
+}
+let buf='', contextDue=SERVICE;
 process.stdin.setEncoding('utf8');
-process.stdin.on('data',chunk=>{buf+=chunk;let i;while((i=buf.indexOf('\n'))!==-1){const l=buf.substring(0,i).trim();buf=buf.substring(i+1);if(l)handleMsg(l)}});
+process.stdin.on('data',chunk=>{buf+=chunk;let i;while((i=buf.indexOf('\n'))!==-1){const l=buf.substring(0,i).trim();buf=buf.substring(i+1);if(contextDue){contextDue=false;setContext(l)}else if(l)handleMsg(l)}});
 async function handleMsg(line){
     let m; try{m=JSON.parse(line)}catch{return}
     let r;

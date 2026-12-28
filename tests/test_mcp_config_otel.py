@@ -28,8 +28,9 @@ def check(name, cond, detail=''):
         _FAILED.append(name)
 
 
-def run(cfg_path, node_otel, *args):
-    env = dict(os.environ, AETHERCLAUDE_MCP_CONFIG=cfg_path, AETHERCLAUDE_NODE_OTEL=node_otel)
+def run(cfg_path, node_otel, *args, sock='/nonexistent'):
+    env = dict(os.environ, AETHERCLAUDE_MCP_CONFIG=cfg_path, AETHERCLAUDE_NODE_OTEL=node_otel,
+               AETHERCLAUDE_GITHUB_SOCKET=sock)
     return subprocess.run([sys.executable, SCRIPT, *args], env=env, capture_output=True, text=True, timeout=30)
 
 
@@ -69,6 +70,11 @@ def main():
     check('file mode kept', stat.S_IMODE(os.stat(cfg_path).st_mode) == 0o600, oct(os.stat(cfg_path).st_mode))
     p = run(cfg_path, node_otel)
     check('re-run changes nothing', 'unchanged' in p.stdout, p.stdout)
+
+    run(cfg_path, node_otel, sock=d)
+    gh = json.load(open(cfg_path))['mcpServers']['aetherclaude-github']
+    check('service up: started through the relay, without tracing env',
+          gh['args'] == [f'{HOST["AC_BIN"]}/github-mcp-relay.js'] and gh.get('env') == {'KEEP_ME': '1'}, str(gh))
 
     os.remove(os.path.join(node_otel, '@splunk', 'otel', 'package.json'))
     run(cfg_path, node_otel)

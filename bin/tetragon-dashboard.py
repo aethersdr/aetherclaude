@@ -17,7 +17,7 @@ AI-Agent Defense-in-Depth Dashboard v4
 Unified security observability across all 7 defense rings.
 """
 
-import json, os, sys, time, re, sqlite3, threading, argparse, subprocess, glob
+import contextlib, json, os, sys, time, re, sqlite3, threading, argparse, subprocess, glob
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 # bin/ helpers resolve from this file's real directory, however
@@ -119,6 +119,19 @@ SUBSCRIPTION_AMOUNT_USD  = float(os.environ.get('CLAUDE_MAX_AMOUNT_USD', 200))
 SUBSCRIPTION_START_DATE  = os.environ.get('CLAUDE_MAX_START_DATE', '')
 VALIDATION_LOG = f'{AC_LOGS}/validation.log'
 MCP_AUDIT_LOG = f'{AC_LOGS}/mcp-audit.log'
+# The GitHub service's own log. Only that service can write it.
+MCP_SERVICE_LOG = '/var/log/ac-github/mcp-audit.log'
+
+
+def mcp_audit_lines():
+    """The lines of both MCP logs."""
+    for path in (MCP_AUDIT_LOG, MCP_SERVICE_LOG):
+        try:
+            with open(path) as f:
+                yield from f
+        except FileNotFoundError:
+            pass
+
 ORCHESTRATOR_LOG = f'{AC_LOGS}/orchestrator.log'
 
 # Private fonts directory — for proprietary/branded font files that are
@@ -5320,7 +5333,7 @@ def _scan_rings_once(ring_stats):
     try:
         total = blocked = rate_limited = 0
         mcp_breakdown = {}
-        with open(MCP_AUDIT_LOG) as f:
+        with contextlib.closing(mcp_audit_lines()) as f:
             for line in f:
                 total += 1
                 if 'BLOCKED' in line: blocked += 1
@@ -5451,7 +5464,7 @@ def _scan_rings_once(ring_stats):
     # Recent activity: parse MCP audit for agent interactions
     try:
         recent = []
-        with open(MCP_AUDIT_LOG) as af:
+        with contextlib.closing(mcp_audit_lines()) as af:
             for aline in af:
                 try:
                     ad = json.loads(aline)
@@ -15331,7 +15344,7 @@ def main():
     threading.Thread(target=tail_tinyproxy_log,daemon=True).start()
     if not LINUX:
         threading.Thread(target=tail_log, args=(a.log,), daemon=True).start()
-    for target,fn in [(VALIDATION_LOG,tail_validation_log),(MCP_AUDIT_LOG,tail_mcp_audit)]:
+    for target,fn in [(VALIDATION_LOG,tail_validation_log),(MCP_AUDIT_LOG,tail_mcp_audit),(MCP_SERVICE_LOG,tail_mcp_audit)]:
         threading.Thread(target=fn,args=(target,),daemon=True).start()
     threading.Thread(target=scan_tokens,daemon=True).start()
     threading.Thread(target=scan_rings,daemon=True).start()
