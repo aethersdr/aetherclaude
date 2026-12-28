@@ -217,8 +217,9 @@ def start_review(review, payload, key, now):
     folder = STATE_DIR / 'reviews'
     folder.mkdir(mode=0o700, exist_ok=True)
     grant = {**review, 'id': hashlib.sha256(payload.encode()).hexdigest()[:16], 'at': now}
-    replace(folder / f"{review['pr']}.json", json.dumps(grant))
+    # Logged first: a grant never exists without its record.
     audit(now, 'review', key=key, **{k: v for k, v in grant.items() if k != 'at'})
+    replace(folder / f"{review['pr']}.json", json.dumps(grant))
     start(unit)
     return 'queued'
 

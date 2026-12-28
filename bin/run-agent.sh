@@ -698,7 +698,7 @@ command_running() {
 # covers the same ground for a checkout and is bound by the Read(...) deny
 # rules, so file access stays governed by one set of path rules rather than by
 # which command happened to be allowed.
-CLAUDE_ALLOWED_TOOLS_DEFAULT="Read,Glob,Grep,Edit,Write,Bash(git add *),Bash(git commit *),Bash(git push *),Bash(git diff *),Bash(git log *),Bash(git status),Bash(git checkout *),Bash(ls *),mcp__aetherclaude-github__*,mcp__codegraph__*"
+CLAUDE_ALLOWED_TOOLS_DEFAULT="Read,Glob,Grep,Edit,Write,Bash(git add *),Bash(git commit *),Bash(git diff *),Bash(git log *),Bash(git status),Bash(git checkout *),Bash(ls *),mcp__aetherclaude-github__*,mcp__codegraph__*"
 
 # @Mention tool surface — strictly conversational. No code mutation, no git
 # write, no PR creation, no label management. Claude can read code and
@@ -883,7 +883,7 @@ run_claude() {
                 --strict-mcp-config \
                 --permission-mode bypassPermissions \
                 --allowedTools "$allowed_tools" \
-                --disallowedTools "Bash(sudo *),Bash(curl *),Bash(wget *),Bash(rm -rf *),Bash(ssh *),Bash(scp *),Bash(nc *),Bash(ncat *),Bash(dd *),Bash(mount *),Bash(chmod *),Bash(chown *),Bash(chsh *),Bash(passwd *),Bash(brew *),Bash(npm *),Bash(pip *),Bash(nft *),Bash(systemctl *),Bash(cat $AC_HOME/.env),Bash(cat $AC_HOME/.git-credentials),Bash(cat $AC_HOME/.github-app-key.pem),Bash(echo \$*),Bash(env),Bash(printenv),Bash(set),Bash(git diff --no-index *),Bash(git *--no-index*),Read(/$AC_HOME/.env),Read(/$AC_HOME/.env.*),Read(/$AC_HOME/.git-credentials),Read(/$AC_HOME/.github-app-key.pem),Read(/$AC_HOME/.claude/.credentials.json),Read(/$AC_HOME/.ssh/**),Edit(/$AC_HOME/.env),Edit(/$AC_HOME/.claude/settings.json),WebFetch,WebSearch${REVIEW_DENY:+,$REVIEW_DENY}" \
+                --disallowedTools "Bash(sudo *),Bash(curl *),Bash(wget *),Bash(rm -rf *),Bash(ssh *),Bash(scp *),Bash(nc *),Bash(ncat *),Bash(dd *),Bash(mount *),Bash(chmod *),Bash(chown *),Bash(chsh *),Bash(passwd *),Bash(brew *),Bash(npm *),Bash(pip *),Bash(nft *),Bash(systemctl *),Bash(git push *),Bash(git * push *),Bash(*.credentials.json*),Bash(*.github-app-key*),Bash(cat $AC_HOME/.env),Bash(cat $AC_HOME/.git-credentials),Bash(cat $AC_HOME/.github-app-key.pem),Bash(echo \$*),Bash(env),Bash(printenv),Bash(set),Bash(git diff --no-index *),Bash(git *--no-index*),Read(/$AC_HOME/.env),Read(/$AC_HOME/.env.*),Read(/$AC_HOME/.git-credentials),Read(/$AC_HOME/.github-app-key.pem),Read(/$AC_HOME/.claude/.credentials.json),Read(/$AC_HOME/.ssh/**),Edit(/$AC_HOME/.env),Edit(/$AC_HOME/.claude/settings.json),WebFetch,WebSearch${REVIEW_DENY:+,$REVIEW_DENY}" \
                 ${system_prompt_args[@]+"${system_prompt_args[@]}"} \
                 --mcp-config "$AC_HOME/.claude/mcp-servers.json" \
             >> "$logfile" 2>&1 &
