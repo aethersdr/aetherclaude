@@ -1,0 +1,43 @@
+[Unit]
+Description=GitHub tools for one agent run
+Requires=tinyproxy.service
+After=tinyproxy.service
+CollectMode=inactive-or-failed
+
+[Service]
+User=acgithub
+LoadCredential=app-key:/home/aetherclaude/.github-app-key.pem
+LoadCredential=env:/home/aetherclaude/.env
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+LogsDirectory=ac-github
+LogsDirectoryMode=0755
+UMask=0022
+Environment=AC_GITHUB_SERVICE=1 HTTPS_PROXY=http://127.0.0.1:8888
+# Tracing: the same settings as bin/mcp-config-otel.py. Without the packages the preload does nothing.
+Environment=NODE_PATH=/srv/aetherclaude/repo/node-otel/node_modules
+Environment=OTEL_SERVICE_NAME=aetherclaude-github-mcp OTEL_LOGS_EXPORTER=none OTEL_BSP_SCHEDULE_DELAY=1000
+Environment=OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+Environment=SPLUNK_METRICS_ENABLED=false SPLUNK_PROFILER_ENABLED=false
+Environment=OTEL_INSTRUMENTATION_COMMON_DEFAULT_ENABLED=false OTEL_INSTRUMENTATION_HTTP_ENABLED=true
+ExecStart=/usr/bin/node --require /srv/aetherclaude/repo/bin/mcp-otel-preload.js /srv/aetherclaude/repo/bin/github-mcp-server.js
+RuntimeMaxSec=9h
+MemoryMax=512M
+TasksMax=64
+IPAddressDeny=any
+IPAddressAllow=localhost
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectProc=invisible
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=yes

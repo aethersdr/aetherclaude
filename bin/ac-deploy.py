@@ -242,7 +242,7 @@ class Deployer:
     # ── Checks before the change ─────────────────────────────────────────
     def test(self, tree):
         script = r'''cd "$1" || exit 1
-bash -n bin/run-agent.sh && node --check bin/github-mcp-server.js || exit 1
+bash -n bin/run-agent.sh && node --check bin/github-mcp-server.js && node --check bin/github-mcp-relay.js || exit 1
 one() { out=$(timeout 180 "$0" -B "$1" 2>&1) || { echo "FAILED $1"; echo "$out" | tail -8; exit 1; }; }
 export -f one
 printf '%s\0' tests/test_*.py | xargs -0 -P 4 -I{} bash -c 'one "$1"' "$2" {}'''

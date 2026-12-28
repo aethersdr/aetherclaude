@@ -6,3 +6,4 @@ g       acjobs        -    -
 u       accheck       -    "AetherSDR PR builder"  /  /usr/bin/nologin
 u       acgraph       -    "Code graph extractor"  /srv/aetherclaude/graph-source  /usr/bin/nologin
 u       acreview      -    "Posts approved PR reviews"  /  /usr/bin/nologin
+u       acgithub      -    "GitHub tools for the agent"  /  /usr/bin/nologin

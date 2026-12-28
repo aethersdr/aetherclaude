@@ -1,0 +1,13 @@
+[Unit]
+Description=GitHub tools for the agent
+
+[Socket]
+ListenStream=/run/ac-github.sock
+SocketUser=root
+SocketGroup=aetherclaude
+SocketMode=0660
+Accept=yes
+MaxConnections=32
+
+[Install]
+WantedBy=sockets.target

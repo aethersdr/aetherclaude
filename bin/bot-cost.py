@@ -412,6 +412,23 @@ _ABORT_MARKER = (
 )
 
 
+def abort_marker(original_len, final_len):
+    stripped = original_len - final_len
+    return _ABORT_MARKER.format(stripped=stripped, orig=original_len,
+                                pct=round(stripped * 100 / max(original_len, 1)))
+
+
+def cmd_scrub(args):
+    """The sanitizer alone, for the GitHub service: stdin to stdout, no records."""
+    original = sys.stdin.read()
+    body, strip_events = scrub_framework_tags(original)
+    if not strip_events:
+        body = original
+    elif len(body) < MIN_BODY_AFTER_SCRUB:
+        body = abort_marker(len(original), len(body))
+    sys.stdout.write(body)
+
+
 def cmd_wrap(args):
     if args.body_file:
         with open(args.body_file) as fh:
@@ -444,9 +461,7 @@ def cmd_wrap(args):
     if strip_events:
         aborted = final_len < MIN_BODY_AFTER_SCRUB
         if aborted:
-            stripped = original_len - final_len
-            pct = round(stripped * 100 / max(original_len, 1))
-            body = _ABORT_MARKER.format(stripped=stripped, orig=original_len, pct=pct)
+            body = abort_marker(original_len, final_len)
             final_len = len(body)
         try:
             log_sanitize_audit(target, args.kind, strip_events,
@@ -537,6 +552,8 @@ def main():
     b.add_argument('--target', required=True)
     b.add_argument('--url',    required=True)
     b.set_defaults(func=cmd_backfill_url)
+
+    sub.add_parser('scrub', help='remove framework tags from stdin').set_defaults(func=cmd_scrub)
 
     args = p.parse_args()
     args.func(args)
