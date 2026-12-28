@@ -9,7 +9,8 @@
 The agent runs the first two. Posting happens in its own service and account,
 with a token the agent cannot read, and only for the PR and commit that a
 maintainer approved with a passkey (the grant, written by dispatch.py). Each
-grant is used once.
+grant is used once. Every step is appended to audit.jsonl in the service's
+state folder, which the agent can read but not change.
 """
 import json
 import os
@@ -140,7 +141,7 @@ def submit(request, log, items_file, out, session):
                               input=body, capture_output=True, text=True, check=True, timeout=60).stdout or body
     except (OSError, subprocess.SubprocessError):
         pass
-    verdict = {'id': request['id'], 'pr': request['pr'], 'sha': request['sha'], 'body': body, 'blockers': blockers,
+    verdict = {'trace_id': os.environ.get('AETHER_TRACE_ID', ''), 'id': request['id'], 'pr': request['pr'], 'sha': request['sha'], 'body': body, 'blockers': blockers,
                'items': [{'id': item['id'], 'kind': item['kind'], 'by': item['by'], 'where': item.get('where', ''),
                           'resolved': judged[n][0], 'evidence': judged[n][1]} for n, item in enumerate(items, 1)]}
     text = json.dumps(verdict)
@@ -192,11 +193,11 @@ input:{pullRequestId:$p,commitOID:$c,body:$b,event:$e}){pullRequestReview{url}}}
     try:
         return 'approved', finish(gql, grant, judged, current), review['url']
     except (Stop, RuntimeError, OSError) as e:
-        return 'incomplete', f'Approved, but auto-merge is not armed: {e}', review['url']
+        return 'incomplete', f'Approved, but the steps after it did not finish: {e}', review['url']
 
 
 def finish(gql, grant, judged, current):
-    """After the approval: clear the resolved objections, then arm auto-merge."""
+    """After the approval: clear the resolved objections, then arm auto-merge if that was approved too."""
     for item in current:
         if item['kind'] == 'review':
             gql('''mutation($i:ID!,$m:String!){dismissPullRequestReview(input:{pullRequestReviewId:$i,message:$m}){
@@ -208,6 +209,8 @@ pullRequestReview{id}}}''', i=item['id'], m=f"Resolved at {grant['sha'][:10]}. {
         raise Stop('new commits or objections arrived meanwhile.')
     if pr['autoMergeRequest']:
         return 'Approved. Auto-merge was already armed.'
+    if grant['merge'] is not True:
+        return 'Approved. Auto-merge was left off, as chosen.'
     args = {'p': pr['id'], 'h': grant['sha']}
     try:
         gql('''mutation($p:ID!,$h:GitObjectID!){enablePullRequestAutoMerge(input:{pullRequestId:$p,mergeMethod:SQUASH,
@@ -222,6 +225,36 @@ expectedHeadOid:$h}){pullRequest{id}}}''', **args)
     return 'Approved and auto-merge armed.'
 
 
+def auditor(path, grant, trace_id):
+    """A function that appends one step of this review to the audit log."""
+    def write(action, **fields):
+        with open(path, 'a') as f:
+            f.write(json.dumps({'at': int(time.time()), 'action': action, 'id': grant['id'], 'pr': grant['pr'],
+                                'sha': grant['sha'], 'trace_id': trace_id, **fields}) + '\n')
+    return write
+
+
+def audited(gql, audit, verdict):
+    """gql, with every change it makes on GitHub written to the audit log."""
+    about = {i['id']: i for i in verdict.get('items', [])}
+
+    def call(query, **v):
+        if not query.startswith('mutation'):
+            return gql(query, **v)
+        name = re.search(r'\{\s*(\w+)\(', query)[1]
+        item = about.get(v.get('i'), {})
+        step = {'step': name, **({'event': v['e']} if 'e' in v else {}),
+                **{k: item[k] for k in ('by', 'where', 'evidence') if item.get(k)}}
+        try:
+            reply = gql(query, **v)
+        except Exception as e:
+            audit('github', **step, error=str(e)[:300])
+            raise
+        audit('github', **step)
+        return reply
+    return call
+
+
 def post_main(number, verdict_file):
     creds, state = Path(os.environ['CREDENTIALS_DIRECTORY']), Path(os.environ['STATE_DIRECTORY'])
     grant = json.loads((creds / 'grant').read_text())
@@ -231,14 +264,19 @@ def post_main(number, verdict_file):
     if used.exists() and used.read_text() == grant['id']:
         sys.exit('this approval was already used')
     url = None
+    audit = auditor(state / 'audit.jsonl', grant, '')
     try:
         verdict = json.loads(Path(verdict_file).read_text())
-        gql = graphql((creds / 'token').read_text().strip())
+        if verdict.get('id') == grant['id'] and re.fullmatch(r'[0-9a-f-]{36}', str(verdict.get('trace_id'))):
+            audit = auditor(state / 'audit.jsonl', grant, verdict['trace_id'])
+        audit('verdict', blockers=verdict['blockers'], items=verdict['items'])
+        gql = audited(graphql((creds / 'token').read_text().strip()), audit, verdict)
         outcome, message, url = post(gql, grant, verdict, time.time(), lambda: used.write_text(grant['id']))
     except Stop as e:
         outcome, message = 'stopped', str(e)
     except (RuntimeError, OSError, ValueError, KeyError, TypeError) as e:
         outcome, message = 'error', f'{type(e).__name__}: {e}'[:400]
+    audit('result', state=outcome, message=message, url=url)
     tmp = result.with_suffix('.new')
     tmp.write_text(json.dumps({'id': grant['id'], 'sha': grant['sha'], 'at': int(time.time()), 'state': outcome,
                                'message': message, 'url': url}))

@@ -33,7 +33,8 @@ class Follow(unittest.TestCase):
     def test_a_file_that_appears_later_is_read_from_the_start(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d, 'validation.log')
-            threading.Timer(0.3, lambda: path.write_text('first\n')).start()
+            Path(d, 'new').write_text('first\n')
+            threading.Timer(0.3, lambda: Path(d, 'new').rename(path)).start()
             f, _ = td._open_follow(str(path), poll=0.05)
             self.assertEqual(f.readline(), 'first\n')
             f.close()

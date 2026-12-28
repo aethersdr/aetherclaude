@@ -208,7 +208,12 @@ passkey; a sign-in lasts 12 hours, or until the dashboard restarts. It lists Aet
 reviews with the same passkeys. A special review ends in an approval or a change
 request, posted by the `AetherClaude` account; see `bin/post_review.py`. An
 approval also dismisses every other change request, resolves open threads and
-arms auto-merge, or merges at once if GitHub has nothing left to wait for. Each passkey approval covers one PR, commit, model and effort.
+if switched on for the review, arms auto-merge, or merges at once if GitHub has
+nothing left to wait for. Each passkey approval covers one PR,
+commit, model, effort and auto-merge choice.
+Every step is recorded: the run in the Agent Walk like any other, what passkeys
+were used for in `/var/log/ac-dispatch/passkey.jsonl`, and what was done on GitHub
+in `/var/lib/ac-review-post/audit.jsonl`. The console's audit log shows both files.
 Store that account's token on the host once, as root:
 `python3 -I /srv/aetherclaude/repo/bin/post_review.py set-token`.
 

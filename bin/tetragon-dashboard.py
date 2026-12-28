@@ -4545,7 +4545,7 @@ def special_review_state(number, now=None):
     asked = _json_file(base + '.json')
     if not asked:
         return None
-    out = {k: asked.get(k) for k in ('sha', 'model', 'effort', 'at')}
+    out = {k: asked.get(k) for k in ('sha', 'model', 'effort', 'merge', 'at', 'trace_id')}
     result, failed = _json_file(f'{REVIEW_RESULTS}/{number}.json'), _json_file(base + '.failed.json')
     if result.get('id') == asked['id']:
         return {**out, 'state': result['state'], 'message': result['message'], 'url': result.get('url')}
@@ -4569,6 +4569,133 @@ def admin_prs():
     return {'prs': [{**p, 'review': special_review_state(p['number'])} for p in prs]}
 
 
+# Written by the dispatcher (root) and the posting service (acreview). This
+# account can only read them; the events database holds a copy.
+AUDIT_LOGS = {'passkey': '/var/log/ac-dispatch/passkey.jsonl', 'review-post': '/var/lib/ac-review-post/audit.jsonl'}
+_AUDIT_STEPS = {
+    'addPullRequestReview': 'post review', 'dismissPullRequestReview': 'dismiss change request',
+    'resolveReviewThread': 'resolve thread', 'enablePullRequestAutoMerge': 'arm auto-merge',
+    'mergePullRequest': 'merge',
+}
+
+
+def audit_text(d):
+    """One audit line in words."""
+    action, key, pr = d.get('action'), d.get('key'), f"PR #{d.get('pr')} at {str(d.get('sha'))[:10]}"
+    if action == 'review':
+        return (f"Passkey {key} approved a special review of {pr} ({d.get('model')}, {d.get('effort')}, "
+                f"auto-merge {'on' if d.get('merge') else 'off'})")
+    if action == 'verdict':
+        items = d.get('items') or []
+        return (f"Verdict on {pr}: {len(d.get('blockers') or [])} blocker(s), "
+                f"{sum(i.get('resolved') is True for i in items)} of {len(items)} open item(s) resolved")
+    if action == 'github':
+        text = f"{pr}: {_AUDIT_STEPS.get(d.get('step'), d.get('step'))}"
+        text += f" {d['event']}" if d.get('event') else ''
+        text += f" by {d['by']}" if d.get('by') else ''
+        text += f" at {d['where']}" if d.get('where') else ''
+        text += f". {d['evidence']}" if d.get('evidence') else ''
+        return text + (f" ERROR: {d['error']}" if d.get('error') else '')
+    if action == 'result':
+        return f"Result for {pr}: {d.get('state')}. {d.get('message')}"
+    return {
+        'sign-in': f'Passkey {key} signed in to the admin console',
+        'batch-triage': f'Passkey {key} started a batch triage',
+        'requested': f'Passkey {key} asked to be approved',
+        'approved': f"Passkey {key} approved on the host by {d.get('by')}",
+        'removed': f"All {d.get('count')} passkey(s) removed on the host by {d.get('by')}",
+        'refused': f"Passkey attempt refused ({d.get('job')})"
+                   + (f", and {d['unlogged']} more before it" if d.get('unlogged') else ''),
+    }.get(action, str(action))
+
+
+def _audit_trace(d):
+    if d.get('trace_id'):
+        return d['trace_id']
+    asked = _json_file(f"{AC_STATE}/reviews/{d.get('pr')}.json") if d.get('id') else {}
+    return asked.get('trace_id') if asked.get('id') == d.get('id') else None
+
+
+def audit_event(source, d, uid):
+    """The event for one audit line. Sign-ins and passkey changes stay in the admin console."""
+    if source == 'passkey' and d.get('action') not in ('review', 'batch-triage'):
+        return None
+    return {'time': datetime.fromtimestamp(d['at'], timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.000Z'),
+            'type': 'PASSKEY' if source == 'passkey' else 'REVIEW', 'uid': uid,
+            'binary': 'ac-dispatch' if source == 'passkey' else 'ac-review-post', 'args': audit_text(d), 'policy': '',
+            'is_agent': True, 'source': source, 'trace_id': _audit_trace(d), '_no_trace_fallback': True}
+
+
+def read_audit(source, path, offset):
+    """Record the complete lines after offset and return the new offset."""
+    with open(path, 'rb') as f:
+        info = os.fstat(f.fileno())
+        uid, offset = info.st_uid, offset if offset <= info.st_size else 0
+        f.seek(offset)
+        for line in f:
+            if not line.endswith(b'\n'):
+                break
+            try:
+                d = json.loads(line)
+                # The dashboard notes the run's trace just after the dispatcher logs the approval.
+                for _ in range(10):
+                    if source != 'passkey' or d.get('action') != 'review' or _audit_trace(d) or time.time() - d['at'] > 60:
+                        break
+                    time.sleep(1)
+                entry = audit_event(source, d, uid)
+            except (ValueError, KeyError, TypeError, AttributeError) as e:
+                _log_exc('audit.' + source, e)
+                entry = None
+            if entry:
+                with lock:
+                    append_event(entry)
+            offset += len(line)
+    return offset
+
+
+def tail_audit(source, path):
+    """Follow an audit log. The offset is kept, so lines written while the dashboard was down are not lost."""
+    mark = f'{AC_STATE}/audit-offset.{source}'
+    try:
+        with open(mark) as f:
+            offset = int(f.read())
+    except (OSError, ValueError):
+        offset = 0
+    while True:
+        try:
+            new = read_audit(source, path, offset)
+            if new != offset:
+                offset = new
+                with open(mark + '.new', 'w') as f:
+                    f.write(str(offset))
+                os.replace(mark + '.new', mark)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            _log_exc('audit.' + source, e)
+        time.sleep(2)
+
+
+def admin_audit(limit=200):
+    """The newest audit lines of both logs, read from the logs themselves."""
+    from collections import deque
+    rows = []
+    for path in AUDIT_LOGS.values():
+        try:
+            with open(path) as f:
+                for line in deque(f, limit):
+                    try:
+                        rows.append(json.loads(line))
+                    except ValueError:
+                        rows.append({'at': 0, 'action': 'unreadable line'})
+        except FileNotFoundError:
+            pass
+    traces = {d['id']: d['trace_id'] for d in rows if d.get('id') and d.get('trace_id')}
+    rows.sort(key=lambda d: d.get('at') or 0)
+    return {'audit': [{'at': d.get('at'), 'text': audit_text(d), 'url': d.get('url'),
+                       'trace_id': traces.get(d.get('id')) or _audit_trace(d)} for d in rows[-limit:][::-1]]}
+
+
 def _record_special_review(request, payload):
     """After the dispatcher accepted the passkey: what the waiting run reads."""
     import hashlib, uuid
@@ -4577,8 +4704,8 @@ def _record_special_review(request, payload):
     os.makedirs(folder, mode=0o755, exist_ok=True)
     os.chmod(folder, 0o755)
     trace_id = str(uuid.uuid4())
-    asked = {**{k: asked[k] for k in ('pr', 'sha', 'model', 'effort')},
-             'id': hashlib.sha256(payload.encode()).hexdigest()[:16], 'at': int(time.time())}
+    asked = {**{k: asked[k] for k in ('pr', 'sha', 'model', 'effort', 'merge')},
+             'id': hashlib.sha256(payload.encode()).hexdigest()[:16], 'at': int(time.time()), 'trace_id': trace_id}
     # The run starts on trace-id, so that one goes last.
     for path, text in ((f'{folder}/{number}.json', json.dumps(asked)),
                        (f'{AC_STATE}/trigger-event.review-{number}', 'special_review:requested'),
@@ -4588,7 +4715,8 @@ def _record_special_review(request, payload):
         os.replace(path + '.new', path)
     with lock:
         append_event({'time': now_utc_iso(), 'type': 'WEBHOOK', 'uid': 0, 'binary': 'trigger',
-                      'args': f"Special review of PR #{number} started from the admin console ({asked['model']}, {asked['effort']})",
+                      'args': f"Special review of PR #{number} started from the admin console ({asked['model']}, {asked['effort']}, "
+                              f"auto-merge {'on' if asked['merge'] else 'off'})",
                       'policy': '', 'is_agent': True, 'source': 'webhook', 'trace_id': trace_id})
 
 
@@ -6546,6 +6674,9 @@ def _parse_orchestrator_line(line):
     m = re.search(r'Reviewing PR #(\d+): (.+)', line)
     if m: skill = 'review-pr'; detail = f'PR #{m.group(1)}: {m.group(2)[:40]}'
 
+    m = re.search(r'Special review of PR #(\d+):? (.+?)(?: ---)?$', line)
+    if m: skill = 'special-review'; detail = f'PR #{m.group(1)}: {m.group(2)}'
+
     m = re.search(r'Checking #(\d+) for duplicates', line)
     if m: skill = 'detect-duplicate'; detail = f'Issue #{m.group(1)}'
 
@@ -7452,6 +7583,7 @@ body::after{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;
 <button class="fbtn" data-types="TOOL" style="border-color:#e88fc0" onclick="toggleFilter(this)">Claude</button>
 <button class="fbtn" data-types="MCP" style="border-color:#a878e0" onclick="toggleFilter(this)">MCP</button>
 <button class="fbtn" data-types="SKILL" style="border-color:#e0b83c" onclick="toggleFilter(this)">Skills</button>
+<button class="fbtn" data-types="PASSKEY,REVIEW" style="border-color:#35b97e" onclick="toggleFilter(this)">Special reviews</button>
 <button class="fbtn" data-types="WEBHOOK" style="border-color:#2f96ea" onclick="toggleFilter(this)">Webhook</button>
 <button class="fbtn" data-types="DEFENSE" style="border-color:#7a8cf0" onclick="toggleFilter(this)">AI-Defense</button>
 <label style="margin-left:8px">Search:</label>
@@ -8372,7 +8504,7 @@ if(btn===all){
   document.querySelectorAll('.filter-bar .fbtn').forEach(b=>b.classList.remove('active'));
   all.classList.add('active');
 }else if(btn.dataset.preset==='agent'){
-  const presetTypes=new Set(['BLOCK','SCAN','GUARD','TOOL','MCP','SKILL','WEBHOOK','DEFENSE']);
+  const presetTypes=new Set(['BLOCK','SCAN','GUARD','TOOL','MCP','SKILL','WEBHOOK','DEFENSE','PASSKEY','REVIEW']);
   document.querySelectorAll('.filter-bar .fbtn').forEach(b=>{
     if(presetTypes.has(b.dataset.types))b.classList.add('active');
     else b.classList.remove('active');
@@ -12225,8 +12357,11 @@ def _classify_agent_walk_stage(typ, src, args, binary):
     src = (src or '').lower()
     binary = (binary or '').lower()
     # 1. Webhook arrival
-    if typ == 'WEBHOOK':
+    if typ in ('WEBHOOK', 'PASSKEY'):
         return 1
+    # 9. A special review's verdict and what was done with it on GitHub
+    if src == 'review-post':
+        return 9
     # 8. Prompt / Response — actual content of the LLM exchange
     # (claude-transcript PROMPT/RESPONSE). DC's audit rows that
     # describe the prompt/response (llm_prompt, llm_response,
@@ -12415,10 +12550,10 @@ class H(BaseHTTPRequestHandler):
             page = open(os.path.join(os.path.dirname(os.path.realpath(__file__)), name), 'rb').read()
             self._send_body(page, 'text/html', extra_headers=(
                 ('Cache-Control', 'no-store'), ('Content-Security-Policy', "frame-ancestors 'none'")))
-        elif self.path == '/api/admin/prs':
+        elif self.path in ('/api/admin/prs', '/api/admin/audit'):
             try:
                 if admin_signed_in(self.headers.get('Cookie')):
-                    status, reply = 200, admin_prs()
+                    status, reply = 200, admin_prs() if self.path == '/api/admin/prs' else admin_audit()
                 else:
                     status, reply = 401, {'message': 'Sign in with your passkey.'}
             except Exception as _e:
@@ -13924,6 +14059,8 @@ a{{color:#0a6aba}}
                     "SELECT id, timestamp, type, binary_name, args, source "
                     "FROM events WHERE trace_id = ? ORDER BY id LIMIT 5000",
                     (tid,)).fetchall()
+                model = conn.execute('SELECT model FROM trace_tokens WHERE trace_id = ? AND model IS NOT NULL '
+                                     'ORDER BY id LIMIT 1', (tid,)).fetchone()
                 conn.close()
             except Exception as ex:
                 self._send_json({'error': str(ex)}); return
@@ -13942,7 +14079,7 @@ a{{color:#0a6aba}}
                 _attr('gen_ai.agent.id', 'github.com/aethersdr/aetherclaude'),
                 _attr('gen_ai.agent.description',
                       'Autonomous GitHub issue-triage, PR-review and CI-explainer agent for AetherSDR'),
-                _attr('gen_ai.request.model', 'claude-opus-5-6'),
+                _attr('gen_ai.request.model', model[0] if model else 'claude-opus-5-6'),
                 _attr('gen_ai.ioa.span_kind', 'agent'),
                 _attr('gen_ai.ioa.collection_method', 'instrumentation'),
             ]
@@ -15189,6 +15326,8 @@ def main():
     threading.Thread(target=tail_orchestrator_skills,args=(ORCHESTRATOR_LOG,),daemon=True).start()
     threading.Thread(target=tail_defenseclaw_audit,args=(DEFENSECLAW_AUDIT_LOG,),daemon=True).start()
     threading.Thread(target=tail_claude_transcripts,daemon=True).start()
+    for source, path in AUDIT_LOGS.items():
+        threading.Thread(target=tail_audit, args=(source, path), daemon=True).start()
     threading.Thread(target=tail_tinyproxy_log,daemon=True).start()
     if not LINUX:
         threading.Thread(target=tail_log, args=(a.log,), daemon=True).start()

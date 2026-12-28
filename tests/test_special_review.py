@@ -25,7 +25,7 @@ def load(name):
 
 pr_review = load('post_review')
 SHA = 'a' * 40
-GRANT = {'id': 'g1', 'pr': 7, 'sha': SHA, 'model': 'claude-opus-5-6', 'effort': 'high', 'at': 1000}
+GRANT = {'id': 'g1', 'pr': 7, 'sha': SHA, 'model': 'claude-opus-5-6', 'effort': 'high', 'merge': True, 'at': 1000}
 
 
 def message(decision='approve', blockers=(), items=()):
@@ -101,6 +101,14 @@ class Posting(unittest.TestCase):
         self.assertEqual((gh.calls[0][1]['e'], gh.calls[0][1]['c'], gh.calls[-1][1]['h']), ('APPROVE', SHA, SHA))
         self.assertEqual(self.claims, 1)
 
+    def test_auto_merge_can_be_left_off(self):
+        for fail in ({}, {'enablePullRequestAutoMerge': 'Pull request is in clean status'}):
+            gh = GitHub()
+            gh.fail.update(fail)
+            self.assertEqual(self.post(gh, self.verdict(gh), grant={**GRANT, 'merge': False})[0], 'approved')
+            self.assertEqual(gh.names(), ['addPullRequestReview', 'dismissPullRequestReview', 'dismissPullRequestReview',
+                                          'resolveReviewThread'])
+
     def test_anything_open_requests_changes_and_dismisses_nothing(self):
         for kw in ({'resolved': False}, {'blockers': ['crash']}):
             gh = GitHub()
@@ -156,12 +164,17 @@ class Posting(unittest.TestCase):
             gh = GitHub()
             (tmp / 'grant').write_text(json.dumps({**GRANT, 'at': time.time()}))
             (tmp / 'token').write_text('t\n')
-            (tmp / 'v.json').write_text(json.dumps(self.verdict(gh)))
+            trace = '0' * 36
+            (tmp / 'v.json').write_text(json.dumps(self.verdict(gh, trace_id=trace)))
             with mock.patch.dict('os.environ', CREDENTIALS_DIRECTORY=str(tmp), STATE_DIRECTORY=str(tmp)), \
                  mock.patch.object(pr_review, 'graphql', lambda t: gh), mock.patch('builtins.print'):
                 pr_review.post_main('7', tmp / 'v.json')
                 self.assertEqual(json.loads((tmp / '7.json').read_text())['state'], 'approved')
                 calls = len(gh.calls)
+                steps = [json.loads(x) for x in (tmp / 'audit.jsonl').read_text().splitlines()]
+                self.assertEqual([x.get('step', x['action']) for x in steps], ['verdict', *gh.names(), 'result'])
+                self.assertEqual({(x['trace_id'], x['pr'], x['id']) for x in steps}, {(trace, 7, 'g1')})
+                self.assertEqual((steps[1]['event'], steps[2]['by']), ('APPROVE', 'NF0T'))
                 with self.assertRaises(SystemExit):
                     pr_review.post_main('7', tmp / 'v.json')
                 self.assertEqual(len(gh.calls), calls)
@@ -204,15 +217,17 @@ class Run(unittest.TestCase):
     SCRIPT = (ROOT / 'bin/run-agent.sh').read_text()
 
     def test_the_run_uses_the_choice_and_posts_nothing(self):
-        start = self.SCRIPT.index('special_review() {')
-        fn = self.SCRIPT[start:self.SCRIPT.index('\n}\n', start) + 3]
+        start = self.SCRIPT.index('special_review_result() {')
+        fn = self.SCRIPT[start:self.SCRIPT.index('\n}\n', self.SCRIPT.index('\nspecial_review() {')) + 3]
         with tempfile.TemporaryDirectory() as tmp:
             Path(tmp, 'reviews').mkdir()
             Path(tmp, 'reviews/7.json').write_text(json.dumps({**GRANT, 'model': 'claude-fable-5-2'}))
             python = Path(tmp, 'python')
             python.write_text('#!/bin/sh\n[ "$1" = -c ] && { echo "REQUEST $4" >> "$OUT"; exit 0; }\necho "$2" >> "$OUT"\n')
             python.chmod(0o755)
+            Path(tmp, '7.json').write_text('{"id": "g1", "state": "approved", "message": "Done."}')
             script = '''set -euo pipefail
+record_action() { echo "ACTION $*" >> "$OUT"; }
 LOCK_KEY=review-7 REPO=o/r AC_BIN=/b LOGDIR=$AC_STATE LAST_CLAUDE_SESSION_ID=s
 log() { :; }; otel_step() { shift; "$@"; }; pr_build_report() { echo ok; }; get_app_token() { echo t; }
 github_api() { echo '{"title":"T","user":{"login":"u"}}'; }
@@ -220,9 +235,10 @@ review_single_pr() { echo "$REVIEW_MODEL $REVIEW_EFFORT $SPECIAL_SHA $CLAUDE_MAX
 ''' + fn + 'special_review t\n[ -z "${REVIEW_MODEL:-}${REVIEW_DENY:-}" ]\n'
             out = Path(tmp, 'out')
             subprocess.run(['bash', '-c', script], check=True, timeout=20,
-                           env={'PATH': '/usr/bin:/bin', 'AC_STATE': tmp, 'OUT': str(out), 'TOOL_PYTHON': str(python)})
+                           env={'PATH': '/usr/bin:/bin', 'AC_STATE': tmp, 'REVIEW_RESULTS': tmp, 'OUT': str(out), 'TOOL_PYTHON': str(python)})
             lines = out.read_text().splitlines()
-        self.assertEqual([lines[0], *lines[2:]], ['items', 'submit', 'REQUEST post-review-7'])
+        self.assertEqual([lines[0], *lines[2:]], ['items', 'submit', 'REQUEST post-review-7',
+                                                       'ACTION 7 special_review approved success Done.'])
         self.assertTrue(lines[1].startswith(f'claude-fable-5-2 high {SHA} 1800 '))
         self.assertIn('mcp__aetherclaude-github__create_pr_review', lines[1])
 
@@ -231,7 +247,7 @@ review_single_pr() { echo "$REVIEW_MODEL $REVIEW_EFFORT $SPECIAL_SHA $CLAUDE_MAX
         events = re.findall(r'\bevent:\s*([^,}]+)', server)
         self.assertEqual((set(events), len(events)), ({"'COMMENT'"}, 3))
         names = [p.name for p in (ROOT / 'bin').iterdir() if p.is_file()
-                 and re.search(r"'APPROVE'|\"APPROVE\"|addPullRequestReview|pr review", p.read_text(errors='replace'))]
+                 and re.search(r"'APPROVE'|\"APPROVE\"|addPullRequestReview\(|pr review", p.read_text(errors='replace'))]
         self.assertEqual(names, ['post_review.py'])
 
     def test_each_kind_of_review_gets_its_own_ending(self):
@@ -268,6 +284,33 @@ class Console(unittest.TestCase):
             Path(tmp, 'results/7.json').write_text(json.dumps({**result, 'id': 'g1'}))
             self.assertEqual(state(), 'approved')
 
+    def test_audit_logs_reach_the_dashboard(self):
+        dash, sent = self.dash, []
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(dash, 'AC_STATE', tmp), \
+             mock.patch.object(dash, 'append_event', sent.append), mock.patch.object(dash, '_log_exc'):
+            log = Path(tmp, 'log')
+            Path(tmp, 'reviews').mkdir()
+            Path(tmp, 'reviews/7.json').write_text('{"id": "g1", "trace_id": "T"}')
+            review = {'at': 1, 'action': 'review', 'key': 'abc', 'id': 'g1', 'pr': 7, 'sha': SHA}
+            lines = [review, {'at': 2, 'action': 'sign-in', 'key': 'abc'}]
+            log.write_text(''.join(json.dumps(x) + '\n' for x in lines) + 'broken\n{"at": 3')
+            offset = dash.read_audit('passkey', log, 0)
+            self.assertEqual([(e['type'], e['trace_id']) for e in sent], [('PASSKEY', 'T')])
+            self.assertEqual(log.read_bytes()[offset:], b'{"at": 3')
+            self.assertEqual(dash.read_audit('passkey', log, offset), offset)
+            step = {'at': 4, 'action': 'github', 'step': 'dismissPullRequestReview', 'by': 'NF0T', 'id': 'g1', 'pr': 7,
+                    'sha': SHA, 'trace_id': 'T', 'error': 'no'}
+            Path(tmp, 'post').write_text(json.dumps(step) + '\n')
+            dash.read_audit('review-post', Path(tmp, 'post'), 0)
+            event = sent[-1]
+            self.assertIn('dismiss change request by NF0T ERROR: no', event['args'])
+            self.assertEqual(dash._classify_agent_walk_stage(event['type'], event['source'], event['args'], event['binary']), 9)
+            log.write_text(''.join(json.dumps(x) + '\n' for x in lines))
+            with mock.patch.object(dash, 'AUDIT_LOGS', {'passkey': log, 'review-post': Path(tmp, 'post'), 'x': '/none'}):
+                shown = dash.admin_audit()['audit']
+            self.assertEqual([(e['at'], e['trace_id']) for e in shown], [(4, 'T'), (2, None), (1, 'T')])
+            self.assertIn('signed in', shown[1]['text'])
+
     def test_everything_needs_a_signed_in_session(self):
         import http.client
         import threading
@@ -293,6 +336,7 @@ class Console(unittest.TestCase):
         with mock.patch.object(dash, 'passkey_request', passkey), mock.patch.object(dash, 'admin_prs', lambda: {'prs': []}):
             for cookie in ('', '__Host-ac_admin=', '__Host-ac_admin=' + 'a' * 43):
                 self.assertEqual(call('GET', '/api/admin/prs', cookie)[0], 401)
+                self.assertEqual(call('GET', '/api/admin/audit', cookie)[0], 401)
                 self.assertNotIn('id="rows"', call('GET', '/admin', cookie)[1])
                 for path in ('/api/review-challenge', '/api/special-review'):
                     self.assertEqual(call('POST', path, cookie)[0], 401)
@@ -314,6 +358,8 @@ class Console(unittest.TestCase):
     def test_the_page_offers_what_the_dispatcher_accepts(self):
         page, source = (ROOT / 'bin/admin.html').read_text(), (ROOT / 'bin/dispatch.py').read_text()
         dialog = page[page.index('<dialog'):page.index('</dialog>')]
+        self.assertIn('<input id="merge" type="checkbox">', dialog)
+        self.assertIn("$('merge').checked=false;merge()", page)
         for name in ('model', 'effort'):
             self.assertIn(f'<select id="{name}">', dialog)
             options = re.findall(r'value="([^"]+)"', re.search(f'<select id="{name}">(.*?)</select>', page)[1])
