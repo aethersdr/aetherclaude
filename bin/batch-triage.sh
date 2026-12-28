@@ -26,7 +26,7 @@ if (( BASH_VERSINFO[0] < 4 )); then
 fi
 export HOME="$AC_HOME"
 export PATH="$AC_BIN:${TOOL_BASH%/*}:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-source "$AC_HOME/.env"
+[ ! -r "$AC_HOME/.env" ] || source "$AC_HOME/.env"
 
 REPO=aethersdr/AetherSDR
 WORKSPACE=$AC_WORKSPACE

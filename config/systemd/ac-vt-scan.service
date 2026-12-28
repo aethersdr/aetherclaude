@@ -1,0 +1,31 @@
+[Unit]
+Description=VirusTotal scan of AetherClaude's scripts
+Requires=tinyproxy.service ac-dashboard-files.service
+After=tinyproxy.service ac-dashboard-files.service
+ConditionPathExists=/etc/aetherclaude/production-enabled
+
+[Service]
+Type=oneshot
+User=acdash
+Group=acdash
+LoadCredential=env:/home/aetherclaude/.env
+Environment=HTTPS_PROXY=http://127.0.0.1:8888 HTTP_PROXY=http://127.0.0.1:8888 NO_PROXY=localhost,127.0.0.1,::1
+ExecStart=/usr/bin/bash /srv/aetherclaude/repo/bin/run-vt-scan.sh
+TimeoutStartSec=4h
+Nice=10
+UMask=0077
+MemoryMax=8G
+BindPaths=/run/ac-dashboard/logs:/srv/aetherclaude/logs
+BindReadOnlyPaths=/srv/aetherclaude/repo/bin:/home/aetherclaude/bin
+BindReadOnlyPaths=/srv/aetherclaude/repo/config:/home/aetherclaude/config
+IPAddressDeny=any
+IPAddressAllow=localhost
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=tmpfs
+ProtectSystem=strict
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes

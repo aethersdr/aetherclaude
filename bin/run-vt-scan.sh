@@ -15,7 +15,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/ac-host.sh"
 export PATH="$AC_BIN:${TOOL_BASH%/*}:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 export HOME="$AC_HOME"
 
-source "$AC_HOME/.env"
+source "$CREDENTIALS_DIRECTORY/env"
 export VIRUSTOTAL_API_KEY   # vt-scan.py reads it from its environment
 export HTTPS_PROXY="${HTTPS_PROXY:-http://127.0.0.1:8888}"
 export HTTP_PROXY="${HTTP_PROXY:-http://127.0.0.1:8888}"

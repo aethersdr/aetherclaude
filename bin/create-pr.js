@@ -3,7 +3,6 @@
 // Usage: create-pr.js <title> <branch> <issue_number>
 // Uses the same App + token approach as github-mcp-server.js
 
-const crypto = require('crypto');
 const https = require('https');
 const fs = require('fs');
 const path = require('path');
@@ -13,30 +12,11 @@ const HOME = require('os').homedir();
 const UPSTREAM_REPO = 'aethersdr/AetherSDR';
 // No fork — push and PR are on the same upstream repo
 
-function loadEnv() {
-    const env = {};
-    try {
-        fs.readFileSync(path.join(HOME, '.env'), 'utf8').split('\n').forEach(l => {
-            if (l && !l.startsWith('#') && l.includes('=')) {
-                const [k, ...v] = l.split('=');
-                env[k.trim()] = v.join('=').trim();
-            }
-        });
-    } catch(e) {}
-    return env;
+function appToken() {
+    return execFileSync(`${__dirname}/github-app-token.sh`, { encoding: 'utf8', timeout: 90000, stdio: ['ignore', 'pipe', 'inherit'] }).trim();
 }
 
-function makeJWT(env) {
-    const pk = fs.readFileSync(path.join(HOME, '.github-app-key.pem'), 'utf8');
-    const now = Math.floor(Date.now() / 1000);
-    const h = Buffer.from('{"alg":"RS256","typ":"JWT"}').toString('base64url');
-    const p = Buffer.from(JSON.stringify({iat: now - 60, exp: now + 600, iss: env.GITHUB_APP_ID})).toString('base64url');
-    const s = crypto.createSign('RSA-SHA256');
-    s.update(`${h}.${p}`);
-    return `${h}.${p}.${s.sign(pk, 'base64url')}`;
-}
-
-function apiCall(method, apiPath, body, token, bearer) {
+function apiCall(method, apiPath, body, token) {
     return new Promise((resolve, reject) => {
         const data = body ? JSON.stringify(body) : null;
         const opts = {
@@ -44,7 +24,7 @@ function apiCall(method, apiPath, body, token, bearer) {
             path: apiPath,
             method: method,
             headers: {
-                'Authorization': `${bearer ? 'Bearer' : 'token'} ${token}`,
+                'Authorization': `token ${token}`,
                 'Accept': 'application/vnd.github+json',
                 'User-Agent': 'AetherClaude-PR/1.0',
                 'Content-Type': 'application/json'
@@ -104,19 +84,14 @@ async function main() {
         ], { input: prBody, encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] });
     } catch(e) { /* leave prBody bare */ }
 
-    const env = loadEnv();
-    const jwt = makeJWT(env);
-    const inst = await apiCall('GET', `/repos/${UPSTREAM_REPO}/installation`, null, jwt, true);
-    const perms = {repositories: [UPSTREAM_REPO.split('/')[1]], permissions: {contents: 'write', pull_requests: 'write', issues: 'write', metadata: 'read'}};
-
-    const tok = await apiCall('POST', `/app/installations/${inst.id}/access_tokens`, perms, jwt, true);
+    const token = appToken();
     const pr = await apiCall('POST', `/repos/${UPSTREAM_REPO}/pulls`, {
         title: title,
         body: prBody,
         head: branch,
         base: 'main',
         draft: false
-    }, tok.token, false);
+    }, token);
 
     // Enable GitHub's native auto-merge so the PR squash-merges itself
     // once it leaves draft, gets approved, and CI passes. Best-effort —
@@ -132,7 +107,7 @@ async function main() {
     try {
         const gql = await apiCall('POST', '/graphql',
             {query: autoMergeMutation, variables: {id: pr.node_id}},
-            tok.token, false);
+            token);
         if (gql.errors && gql.errors.length) {
             autoMergeStatus = 'failed: ' + gql.errors.map(e => e.message).join('; ');
         }

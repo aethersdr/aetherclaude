@@ -7,7 +7,6 @@ case "${1:-}" in
     cpp-aibom) exec "$AC_BIN/cpp-aibom" scan "$AC_WORKSPACE" -o "$AC_LOGS/aibom-latest.json" --also-cyclonedx "$AC_LOGS/sbom.cdx.json" --verbose ;;
     logrotate) exec "$AC_BIN/rotate-logs.sh" ;;
     eval) exec "$AC_BIN/run-eval.sh" ;;
-    vt-scan) exec "$AC_BIN/run-vt-scan.sh" ;;
     batch-triage) exec "$AC_BIN/batch-triage.sh" ;;
     antares-sweep) exec "$AC_BIN/antares-sweep.sh" ;;
     *) echo 'Unknown job' >&2; exit 2 ;;

@@ -8,12 +8,14 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'bin'))
 
 
 def load(name):
@@ -197,6 +199,10 @@ class Verdict(unittest.TestCase):
             with self.subTest(text=text), self.assertRaises(pr_review.Stop):
                 pr_review.parse(text, count)
 
+    def test_it_starts_the_way_the_posting_service_starts_it(self):
+        done = subprocess.run([sys.executable, '-I', str(ROOT / 'bin/post_review.py')], capture_output=True, text=True)
+        self.assertNotIn('Error', done.stderr)
+
     def test_submit_keeps_secrets_in(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict('os.environ', HOME=tmp):
             tmp = Path(tmp)
@@ -204,12 +210,13 @@ class Verdict(unittest.TestCase):
             (tmp / 'log').write_text(message().replace('Looked', 'Looked hunter2secret'))
             args = ({'id': 'g1', 'pr': 7, 'sha': SHA}, tmp / 'log', tmp / 'items', tmp / 'out', 's')
             with mock.patch.object(pr_review.subprocess, 'run', side_effect=OSError):
-                (tmp / '.env').write_text('SOME_TOKEN=hunter2secret\n')
-                with self.assertRaises(pr_review.Stop):
+                for check in ({'return_value': True}, {'side_effect': OSError}):
+                    with mock.patch('github_control.contains_secret', **check), \
+                            self.assertRaises(pr_review.Stop):
+                        pr_review.submit(*args)
+                    self.assertFalse((tmp / 'out').exists())
+                with mock.patch('github_control.contains_secret', return_value=False):
                     pr_review.submit(*args)
-                self.assertFalse((tmp / 'out').exists())
-                (tmp / '.env').write_text('')
-                pr_review.submit(*args)
             self.assertEqual(json.loads((tmp / 'out').read_text())['id'], 'g1')
 
 

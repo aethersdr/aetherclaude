@@ -1,4 +1,4 @@
-"""bin/run-vt-scan.sh hands the VirusTotal key from .env to the scanner.
+"""bin/run-vt-scan.sh hands the service's VirusTotal key to the scanner.
 
 Run: python3 tests/test_vt_scan.py
 """
@@ -26,10 +26,11 @@ class VtScan(unittest.TestCase):
             (root / 'bin/ac-host.sh').write_text(
                 f'AC_BIN={root}/bin AC_ROOT={root} AC_HOME={root}/home AC_LOGS={root}/logs\n'
                 f'AC_SCANNER_VENV={root}/venv TOOL_BASH={shutil.which("bash")}\n')
-            (root / 'home/.env').write_text(env_file)
+            (root / 'home/env').write_text(env_file)
             (root / 'venv/bin/python').write_text(SCANNER)
             (root / 'venv/bin/python').chmod(0o755)
             env = {k: v for k, v in os.environ.items() if k != 'VIRUSTOTAL_API_KEY'}
+            env['CREDENTIALS_DIRECTORY'] = f'{root}/home'
             done = subprocess.run(['bash', str(root / 'bin/run-vt-scan.sh')], env=env, capture_output=True, text=True)
             return done.returncode, (root / 'logs/orchestrator.log').read_text()
 

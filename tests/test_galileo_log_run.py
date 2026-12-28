@@ -14,6 +14,7 @@ import tempfile
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, '..', 'bin'))
 spec = importlib.util.spec_from_file_location('glr', os.path.join(HERE, '..', 'bin', 'galileo-log-run.py'))
 glr = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(glr)
