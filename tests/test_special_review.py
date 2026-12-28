@@ -226,6 +226,14 @@ review_single_pr() { echo "$REVIEW_MODEL $REVIEW_EFFORT $SPECIAL_SHA $CLAUDE_MAX
         self.assertTrue(lines[1].startswith(f'claude-fable-5-2 high {SHA} 1800 '))
         self.assertIn('mcp__aetherclaude-github__create_pr_review', lines[1])
 
+    def test_automated_reviews_only_comment(self):
+        server = (ROOT / 'bin/github-mcp-server.js').read_text()
+        events = re.findall(r'\bevent:\s*([^,}]+)', server)
+        self.assertEqual((set(events), len(events)), ({"'COMMENT'"}, 3))
+        names = [p.name for p in (ROOT / 'bin').iterdir() if p.is_file()
+                 and re.search(r"'APPROVE'|\"APPROVE\"|addPullRequestReview|pr review", p.read_text(errors='replace'))]
+        self.assertEqual(names, ['post_review.py'])
+
     def test_each_kind_of_review_gets_its_own_ending(self):
         review = (ROOT / 'skills/review-pr.md').read_text()
         self.assertEqual((review.count('${REVIEW_POSTING}'), review.count('${REVIEW_GOAL}')), (1, 1))
