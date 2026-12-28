@@ -1,12 +1,12 @@
 [Unit]
 Description=AetherClaude network events and firewall counters
 Requires=ac-firewall.service
-Wants=ac-dashboard.service
-After=ac-firewall.service ac-dashboard.service
+Wants=ac-secrets.service ac-dashboard.service
+After=ac-secrets.service ac-firewall.service ac-dashboard.service
 
 [Service]
 ExecStart=/usr/bin/python3 -I /usr/local/lib/aetherclaude/linux-bridge.py network
-EnvironmentFile=/etc/aetherclaude/ingest.env
+EnvironmentFile=/run/ac-secrets/ingest.env
 Restart=always
 RestartSec=3
 RuntimeDirectory=ac-netlog

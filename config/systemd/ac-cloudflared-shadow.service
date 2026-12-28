@@ -1,13 +1,13 @@
 [Unit]
 Description=Restricted AetherClaude shadow dashboard tunnel
-Wants=network-online.target ac-dashboard.service
-After=network-online.target ac-dashboard.service
+Wants=ac-secrets.service network-online.target ac-dashboard.service
+After=ac-secrets.service network-online.target ac-dashboard.service
 ConditionPathExists=/etc/aetherclaude/shadow.yml
 ConditionPathExists=!/etc/aetherclaude/production-enabled
 
 [Service]
 DynamicUser=yes
-LoadCredential=tunnel.json:/etc/aetherclaude/shadow-tunnel.json
+LoadCredential=tunnel.json:/run/ac-secrets/shadow-tunnel.json
 LoadCredential=shadow.yml:/etc/aetherclaude/shadow.yml
 ExecStart=/usr/bin/cloudflared tunnel --config %d/shadow.yml --no-autoupdate run --credentials-file %d/tunnel.json
 Restart=on-failure

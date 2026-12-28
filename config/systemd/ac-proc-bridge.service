@@ -1,11 +1,11 @@
 [Unit]
 Description=AetherClaude process event bridge
-Wants=tetragon.service ac-dashboard.service
-After=tetragon.service ac-dashboard.service
+Wants=ac-secrets.service tetragon.service ac-dashboard.service
+After=ac-secrets.service tetragon.service ac-dashboard.service
 
 [Service]
 ExecStart=/usr/bin/python3 -I /usr/local/lib/aetherclaude/linux-bridge.py process
-EnvironmentFile=/etc/aetherclaude/ingest.env
+EnvironmentFile=/run/ac-secrets/ingest.env
 Restart=always
 RestartSec=3
 ProtectSystem=strict

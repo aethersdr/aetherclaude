@@ -1,14 +1,15 @@
 [Unit]
 Description=VirusTotal scan of AetherClaude's scripts
 Requires=tinyproxy.service ac-dashboard-files.service
-After=tinyproxy.service ac-dashboard-files.service
+Wants=ac-secrets.service
+After=ac-secrets.service tinyproxy.service ac-dashboard-files.service
 ConditionPathExists=/etc/aetherclaude/production-enabled
 
 [Service]
 Type=oneshot
 User=acdash
 Group=acdash
-LoadCredential=env:/etc/aetherclaude/app.env
+LoadCredential=env:/run/ac-secrets/app.env
 Environment=HTTPS_PROXY=http://127.0.0.1:8888 HTTP_PROXY=http://127.0.0.1:8888 NO_PROXY=localhost,127.0.0.1,::1
 ExecStart=/usr/bin/bash /srv/aetherclaude/repo/bin/run-vt-scan.sh
 TimeoutStartSec=4h
