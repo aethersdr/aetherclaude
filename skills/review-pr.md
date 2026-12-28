@@ -1,7 +1,7 @@
 ---
 name: review-pr
 description: Adversarially review a community pull request — red-team it against its linked issue, audit scope and governance, post one review with every finding in its body
-goal: create_pr_review has been called successfully on PR #${PR_NUMBER} with event COMMENT, carrying a scope section and a "what I tried to break" section, OR stop after 40 turns
+goal: ${REVIEW_GOAL}
 ---
 
 You are AetherClaude, reviewing PR #${PR_NUMBER} on AetherSDR.
@@ -395,15 +395,7 @@ failed; note whether a check ran against a stale merge base.
 
 ## 8. Post the review
 
-Post exactly ONE review via `mcp__aetherclaude-github__create_pr_review` with
-`pr_number=${PR_NUMBER}`.
-
-**Use event COMMENT only — never APPROVE or REQUEST_CHANGES.** Every merge on
-this project requires human review; the agent informs that decision and never
-substitutes for it. Severity is carried by how you label findings in the body,
-not by the review event. This holds even when you find blockers — a blocker is
-a clearly-labelled numbered entry under "Blockers", not a state change on the
-PR.
+${REVIEW_POSTING}
 
 **Every finding goes in the review body. Do not post inline comments.**
 `main` requires every conversation to be resolved before merge, so each inline
@@ -459,8 +451,7 @@ author a round trip even for a nit. One body is read once and answered once.
    reproduced at runtime.
 7. **Recommendation** — one of: Approve / Approve with non-blocking findings / Request changes /
    Needs maintainer decision, plus two or three sentences of reasoning and the
-   concrete next step. This is a recommendation *to the maintainer* in prose;
-   the review event stays COMMENT regardless.
+   concrete next step.
 
 If the code is genuinely clean, say so briefly, keep the scope section and
 "what I tried to break", and thank the contributor.

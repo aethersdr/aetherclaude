@@ -1,0 +1,272 @@
+"""A special review posts only what the passkey approval and the verdict allow.
+
+post_review.py runs against a stand-in for GitHub's GraphQL API; the console's
+state and the run's prompt are checked beside it.
+"""
+import importlib.util
+import json
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name.replace('-', '_'), ROOT / 'bin' / f'{name}.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+pr_review = load('post_review')
+SHA = 'a' * 40
+GRANT = {'id': 'g1', 'pr': 7, 'sha': SHA, 'model': 'claude-opus-5-6', 'effort': 'high', 'at': 1000}
+
+
+def message(decision='approve', blockers=(), items=()):
+    verdict = {'decision': decision, 'blockers': list(blockers),
+               'items': [{'id': i, 'resolved': r, 'evidence': 'a.cpp:1 does it'} for i, r in items]}
+    return ('<review-body>\nLooked at ```cpp\nx();\n```\n</review-body>\n\n```review-verdict\n'
+            + json.dumps(verdict) + '\n```\n')
+
+
+class GitHub:
+    """One PR with NF0T's change request (sent twice), an approval that replaced ten9876's, and an open thread."""
+    def __init__(self, **pr):
+        self.calls, self.fail, self.viewer = [], {}, 'AetherClaude'
+        self.reviews = {'R_a': 'NF0T', 'R_b': 'NF0T', 'R_old': 'ten9876'}
+        self.threads = {'T_1': False, 'T_done': True}
+        self.latest = {'NF0T': 'CHANGES_REQUESTED', 'ten9876': 'APPROVED'}
+        self.pr = {'id': 'PR', 'state': 'OPEN', 'isDraft': False, 'headRefOid': SHA, 'baseRefName': 'main',
+                   'author': {'login': 'jensenpat'}, 'autoMergeRequest': None, **pr}
+
+    def __call__(self, query, **v):
+        page = {'hasNextPage': False}
+        if query.startswith('query'):
+            return {'viewer': {'login': self.viewer}, 'repository': {'pullRequest': {
+                **self.pr,
+                'latestOpinionatedReviews': {'pageInfo': page, 'nodes': [
+                    {'state': s, 'author': {'login': w}} for w, s in self.latest.items()]},
+                'reviews': {'pageInfo': page, 'nodes': [
+                    {'id': i, 'url': 'u', 'body': f'fix {i}', 'submittedAt': '', 'author': {'login': w},
+                     'comments': {'nodes': []}} for i, w in self.reviews.items()]},
+                'reviewThreads': {'pageInfo': page, 'nodes': [
+                    {'id': i, 'isResolved': d, 'path': 'a.cpp', 'line': 3,
+                     'comments': {'nodes': [{'author': {'login': 'on8st'}, 'body': 'why?'}]}}
+                    for i, d in self.threads.items()]}}}}
+        name = re.search(r'\{(\w+)\(', query)[1]
+        self.calls.append((name, v))
+        if name in self.fail:
+            raise RuntimeError(self.fail[name])
+        if name == 'dismissPullRequestReview':
+            who = self.reviews.pop(v['i'])
+            if who not in self.reviews.values():
+                del self.latest[who]
+        if name == 'resolveReviewThread':
+            self.threads[v['i']] = True
+        return {'addPullRequestReview': {'pullRequestReview': {'url': 'https://github.com/x'}}}
+
+    def names(self):
+        return [n for n, _ in self.calls]
+
+
+class Posting(unittest.TestCase):
+    def verdict(self, gh, resolved=True, blockers=(), **change):
+        items = pr_review.fetch(gh, 7)[1]
+        return {'id': 'g1', 'pr': 7, 'sha': SHA, 'body': 'body', 'blockers': list(blockers), 'items': [
+            {'id': i['id'], 'kind': i['kind'], 'by': i['by'], 'where': i.get('where', ''), 'resolved': resolved,
+             'evidence': 'done'} for i in items], **change}
+
+    def post(self, gh, verdict, now=1001, grant=GRANT):
+        self.claims = 0
+
+        def claim():
+            self.claims += 1
+        return pr_review.post(gh, grant, verdict, now, claim)
+
+    def test_only_objections_in_force_are_open_items(self):
+        self.assertEqual([i['id'] for i in pr_review.fetch(GitHub(), 7)[1]], ['R_a', 'R_b', 'T_1'])
+
+    def test_approval_clears_everyones_objections_then_arms(self):
+        gh = GitHub()
+        state, text, _ = self.post(gh, self.verdict(gh))
+        self.assertEqual((state, text), ('approved', 'Approved and auto-merge armed.'))
+        self.assertEqual(gh.names(), ['addPullRequestReview', 'dismissPullRequestReview', 'dismissPullRequestReview',
+                                      'resolveReviewThread', 'enablePullRequestAutoMerge'])
+        self.assertEqual((gh.calls[0][1]['e'], gh.calls[0][1]['c'], gh.calls[-1][1]['h']), ('APPROVE', SHA, SHA))
+        self.assertEqual(self.claims, 1)
+
+    def test_anything_open_requests_changes_and_dismisses_nothing(self):
+        for kw in ({'resolved': False}, {'blockers': ['crash']}):
+            gh = GitHub()
+            self.assertEqual(self.post(gh, self.verdict(gh, **kw))[0], 'changes_requested')
+            self.assertEqual(gh.names(), ['addPullRequestReview'])
+            self.assertEqual(gh.calls[0][1]['e'], 'REQUEST_CHANGES')
+
+    def test_nothing_is_posted_when_the_approval_does_not_fit(self):
+        def late(gh):
+            gh.reviews['R_new'], gh.latest['K5PTB'] = 'K5PTB', 'CHANGES_REQUESTED'
+        cases = [
+            (dict(headRefOid='b' * 40), {}, None), (dict(state='MERGED'), {}, None), (dict(isDraft=True), {}, None),
+            (dict(baseRefName='x'), {}, None), (dict(author={'login': 'aethersdr-agent'}), {}, None),
+            ({}, {'id': 'g0'}, None), ({}, {'sha': 'b' * 40}, None), ({}, {'pr': 8}, None), ({}, {}, late),
+            ({}, {'body': 'ghp_' + 'a' * 36}, None),
+        ]
+        for pr, change, before in cases:
+            with self.subTest(pr=pr, change=change, late=bool(before)):
+                gh = GitHub(**pr)
+                verdict = self.verdict(gh, **change)
+                if before:
+                    before(gh)
+                with self.assertRaises(pr_review.Stop):
+                    self.post(gh, verdict)
+                self.assertEqual((gh.calls, self.claims), ([], 0))
+        gh = GitHub()
+        with self.assertRaises(pr_review.Stop):
+            self.post(gh, self.verdict(gh), now=1000 + pr_review.GRANT_SECONDS + 1)
+        gh.viewer = 'someone'
+        with self.assertRaises(pr_review.Stop):
+            self.post(gh, self.verdict(gh))
+        self.assertEqual(gh.calls, [])
+
+    def test_a_failure_after_the_approval_never_arms(self):
+        gh = GitHub()
+        gh.fail['dismissPullRequestReview'] = 'not allowed'
+        self.assertEqual(self.post(gh, self.verdict(gh))[0], 'incomplete')
+        self.assertNotIn('enablePullRequestAutoMerge', gh.names())
+
+    def test_a_pr_with_nothing_to_wait_for_is_merged_at_that_commit(self):
+        gh = GitHub()
+        gh.fail['enablePullRequestAutoMerge'] = 'Pull request is in clean status'
+        self.assertEqual(self.post(gh, self.verdict(gh))[0], 'approved')
+        self.assertEqual(gh.calls[-1], ('mergePullRequest', {'p': 'PR', 'h': SHA}))
+        gh = GitHub()
+        gh.fail['enablePullRequestAutoMerge'] = 'something else'
+        self.assertEqual(self.post(gh, self.verdict(gh))[0], 'incomplete')
+        self.assertNotIn('mergePullRequest', gh.names())
+
+    def test_an_approval_is_used_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            gh = GitHub()
+            (tmp / 'grant').write_text(json.dumps({**GRANT, 'at': time.time()}))
+            (tmp / 'token').write_text('t\n')
+            (tmp / 'v.json').write_text(json.dumps(self.verdict(gh)))
+            with mock.patch.dict('os.environ', CREDENTIALS_DIRECTORY=str(tmp), STATE_DIRECTORY=str(tmp)), \
+                 mock.patch.object(pr_review, 'graphql', lambda t: gh), mock.patch('builtins.print'):
+                pr_review.post_main('7', tmp / 'v.json')
+                self.assertEqual(json.loads((tmp / '7.json').read_text())['state'], 'approved')
+                calls = len(gh.calls)
+                with self.assertRaises(SystemExit):
+                    pr_review.post_main('7', tmp / 'v.json')
+                self.assertEqual(len(gh.calls), calls)
+
+
+class Verdict(unittest.TestCase):
+    def test_complete_verdicts(self):
+        body, blockers, items = pr_review.parse('--- ATTEMPT 1 of 3\n' + message('request_changes', ['x'])
+                                                + '--- ATTEMPT 2 of 3\n' + message(items=[('R1', True)]), 1)
+        self.assertIn('x();', body)
+        self.assertEqual((blockers, items), ([], {1: (True, 'a.cpp:1 does it')}))
+        self.assertEqual(pr_review.parse(message('request_changes', items=[('R1', False)]), 1)[2][1][0], False)
+
+    def test_incomplete_or_contradictory_verdicts_stop(self):
+        for text, count in ((message(), 1), (message(items=[('R1', True)]), 0), (message(items=[('R1', False)]), 1),
+                            (message(blockers=['x']), 0), (message('request_changes'), 0), (message('comment'), 0),
+                            (message(items=[('R1', True), ('R1', True)]), 1), (message(items=[('R1', 'yes')]), 1),
+                            ('looks good, approve', 0), ('<review-body>x</review-body>', 0), ('', 0),
+                            (message().replace('</review-body>', ''), 0)):
+            with self.subTest(text=text), self.assertRaises(pr_review.Stop):
+                pr_review.parse(text, count)
+
+    def test_submit_keeps_secrets_in(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict('os.environ', HOME=tmp):
+            tmp = Path(tmp)
+            (tmp / 'items').write_text('[]')
+            (tmp / 'log').write_text(message().replace('Looked', 'Looked hunter2secret'))
+            args = ({'id': 'g1', 'pr': 7, 'sha': SHA}, tmp / 'log', tmp / 'items', tmp / 'out', 's')
+            with mock.patch.object(pr_review.subprocess, 'run', side_effect=OSError):
+                (tmp / '.env').write_text('SOME_TOKEN=hunter2secret\n')
+                with self.assertRaises(pr_review.Stop):
+                    pr_review.submit(*args)
+                self.assertFalse((tmp / 'out').exists())
+                (tmp / '.env').write_text('')
+                pr_review.submit(*args)
+            self.assertEqual(json.loads((tmp / 'out').read_text())['id'], 'g1')
+
+
+class Run(unittest.TestCase):
+    SCRIPT = (ROOT / 'bin/run-agent.sh').read_text()
+
+    def test_the_run_uses_the_choice_and_posts_nothing(self):
+        start = self.SCRIPT.index('special_review() {')
+        fn = self.SCRIPT[start:self.SCRIPT.index('\n}\n', start) + 3]
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, 'reviews').mkdir()
+            Path(tmp, 'reviews/7.json').write_text(json.dumps({**GRANT, 'model': 'claude-fable-5-2'}))
+            python = Path(tmp, 'python')
+            python.write_text('#!/bin/sh\n[ "$1" = -c ] && { echo "REQUEST $4" >> "$OUT"; exit 0; }\necho "$2" >> "$OUT"\n')
+            python.chmod(0o755)
+            script = '''set -euo pipefail
+LOCK_KEY=review-7 REPO=o/r AC_BIN=/b LOGDIR=$AC_STATE LAST_CLAUDE_SESSION_ID=s
+log() { :; }; otel_step() { shift; "$@"; }; pr_build_report() { echo ok; }; get_app_token() { echo t; }
+github_api() { echo '{"title":"T","user":{"login":"u"}}'; }
+review_single_pr() { echo "$REVIEW_MODEL $REVIEW_EFFORT $SPECIAL_SHA $CLAUDE_MAX_IDLE $REVIEW_DENY" >> "$OUT"; SPECIAL_LOG=x; }
+''' + fn + 'special_review t\n[ -z "${REVIEW_MODEL:-}${REVIEW_DENY:-}" ]\n'
+            out = Path(tmp, 'out')
+            subprocess.run(['bash', '-c', script], check=True, timeout=20,
+                           env={'PATH': '/usr/bin:/bin', 'AC_STATE': tmp, 'OUT': str(out), 'TOOL_PYTHON': str(python)})
+            lines = out.read_text().splitlines()
+        self.assertEqual([lines[0], *lines[2:]], ['items', 'submit', 'REQUEST post-review-7'])
+        self.assertTrue(lines[1].startswith(f'claude-fable-5-2 high {SHA} 1800 '))
+        self.assertIn('mcp__aetherclaude-github__create_pr_review', lines[1])
+
+    def test_each_kind_of_review_gets_its_own_ending(self):
+        review = (ROOT / 'skills/review-pr.md').read_text()
+        self.assertEqual((review.count('${REVIEW_POSTING}'), review.count('${REVIEW_GOAL}')), (1, 1))
+        self.assertIn("'${REVIEW_POSTING}'", (ROOT / 'bin/run-eval.sh').read_text())
+        self.assertNotIn('COMMENT', review.replace('COPILOT_COMMENTS', ''))
+        self.assertIn('never APPROVE or REQUEST_CHANGES', (ROOT / 'skills/post-review.md').read_text())
+        self.assertIn('${OPEN_ITEMS}', (ROOT / 'skills/special-review.md').read_text())
+
+
+class Console(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.dash = load('tetragon-dashboard')
+
+    def test_state_of_the_last_review(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(self.dash, 'AC_STATE', tmp), \
+             mock.patch.object(self.dash, 'REVIEW_RESULTS', tmp + '/results'), \
+             mock.patch.object(self.dash, '_orchestrator_alive', return_value=False) as alive:
+            def state(now=5000):
+                return self.dash.special_review_state(7, now)['state']
+            Path(tmp, 'reviews').mkdir(), Path(tmp, 'results').mkdir()
+            self.assertIsNone(self.dash.special_review_state(7))
+            Path(tmp, 'reviews/7.json').write_text(json.dumps(GRANT))
+            self.assertEqual((state(1010), state()), ('running', 'failed'))
+            alive.return_value = True
+            self.assertEqual(state(), 'running')
+            Path(tmp, 'reviews/7.failed.json').write_text('{"id": "g1", "message": "m"}')
+            self.assertEqual(state(), 'failed')
+            result = {'id': 'old', 'state': 'approved', 'message': 'm', 'url': 'u'}
+            Path(tmp, 'results/7.json').write_text(json.dumps(result))
+            self.assertEqual(state(), 'failed')
+            Path(tmp, 'results/7.json').write_text(json.dumps({**result, 'id': 'g1'}))
+            self.assertEqual(state(), 'approved')
+
+    def test_the_page_offers_what_the_dispatcher_accepts(self):
+        page, source = (ROOT / 'bin/admin.html').read_text(), (ROOT / 'bin/dispatch.py').read_text()
+        for name in ('model', 'effort'):
+            options = re.findall(r'value="([^"]+)"', re.search(f'<select id="{name}">(.*?)</select>', page)[1])
+            listed = re.search(rf'REVIEW_{name.upper()}S = \((.*?)\)', source)[1]
+            self.assertEqual(sorted(options), sorted(re.findall(r"'([^']+)'", listed)))
+
+
+if __name__ == '__main__':
+    unittest.main()

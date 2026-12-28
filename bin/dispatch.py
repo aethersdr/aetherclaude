@@ -1,8 +1,10 @@
 """Accept one bounded job request from the local systemd socket. Runs as root.
 
 A request is a job name, or a passkey message: "passkey-challenge",
-"passkey-register <payload>" or "batch-triage <payload>", where the payload is
-base64url JSON from the browser. Signatures are checked here, against keys an
+"passkey-register <payload>", "batch-triage <payload>" or "special-review
+<payload>", where the payload is base64url JSON from the browser. The challenge
+for a special review ("passkey-challenge <request>") is good only for the PR,
+commit, model and effort in that request. Signatures are checked here, against keys an
 administrator approved on this host, so the account that sends requests can
 neither start a batch by itself nor add a key.
 
@@ -32,6 +34,9 @@ CHALLENGE_SECONDS = 3 * 60
 PENDING_SECONDS = 15 * 60
 MAX_PENDING = 50
 MAX_REQUEST = 8192
+REVIEWER_TOKEN = Path('/etc/aetherclaude/reviewer-token')
+REVIEW_MODELS = ('claude-opus-5-6', 'claude-sonnet-5-6', 'claude-fable-5-2', 'claude-haiku-5-5')
+REVIEW_EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max')
 
 
 def unit_for(key):
@@ -47,6 +52,9 @@ def unit_for(key):
     verify = re.fullmatch(r'verify-pr-([1-9][0-9]{0,18})', key)
     if verify:
         return f'ac-pr-check@{verify[1]}.service'
+    post = re.fullmatch(r'post-review-([1-9][0-9]{0,18})', key)
+    if post:
+        return f'ac-review-post@{post[1]}.service'
     raise ValueError('invalid job')
 
 
@@ -82,19 +90,19 @@ def state():
             replace(path, json.dumps(data))
 
 
-def challenge_mac(secret, head):
-    return hmac.digest(bytes.fromhex(secret), head, 'sha256')
+def challenge_mac(secret, head, purpose):
+    return hmac.digest(bytes.fromhex(secret), head + purpose.encode(), 'sha256')
 
 
-def new_challenge(secret, now):
+def new_challenge(secret, now, purpose=''):
     head = os.urandom(16) + struct.pack('>Q', now + CHALLENGE_SECONDS)
-    return encode(head + challenge_mac(secret, head))
+    return encode(head + challenge_mac(secret, head, purpose))
 
 
-def use_challenge(data, text, now):
-    """Accept a challenge of ours that is still fresh, once."""
+def use_challenge(data, text, now, purpose):
+    """Accept a challenge we made for this purpose that is still fresh, once."""
     raw = decode(text)
-    if len(raw) != 56 or not hmac.compare_digest(challenge_mac(data['secret'], raw[:24]), raw[24:]):
+    if len(raw) != 56 or not hmac.compare_digest(challenge_mac(data['secret'], raw[:24], purpose), raw[24:]):
         raise ValueError('unknown challenge')
     until = struct.unpack('>Q', raw[16:24])[0]
     data['used'] = {k: v for k, v in data['used'].items() if v >= now}
@@ -103,7 +111,7 @@ def use_challenge(data, text, now):
     data['used'][encode(raw)] = until
 
 
-def check_response(data, msg, kind, now):
+def check_response(data, msg, kind, now, purpose=''):
     """Check what a browser signed or created for this site, with the user verified."""
     client = json.loads(decode(msg['client']))
     if client.get('type') != kind or client.get('origin') != ORIGIN or client.get('crossOrigin'):
@@ -111,7 +119,7 @@ def check_response(data, msg, kind, now):
     auth = decode(msg['auth'])
     if len(auth) < 37 or auth[:32] != hashlib.sha256(RP_ID.encode()).digest() or auth[32] & 5 != 5:
         raise ValueError('wrong site or user not verified')
-    use_challenge(data, client.get('challenge'), now)
+    use_challenge(data, client.get('challenge'), now, purpose)
     return auth
 
 
@@ -156,12 +164,41 @@ def register(payload, now):
     return f'code {code}'
 
 
-def check_passkey(payload, now):
-    msg = json.loads(decode(payload))
+def check_passkey(msg, now, purpose=''):
     with state() as data:
         der = decode(data['keys'][msg['id']])
-        auth = check_response(data, msg, 'webauthn.get', now)
+        auth = check_response(data, msg, 'webauthn.get', now, purpose)
     verify(der, decode(msg['signature']), auth + hashlib.sha256(decode(msg['client'])).digest())
+
+
+def review_request(text):
+    """The PR, commit, model and effort of a special review."""
+    r = json.loads(decode(text))
+    if (not isinstance(r, dict) or type(r.get('pr')) is not int or not 0 < r['pr'] < 10**9
+            or not re.fullmatch(r'[0-9a-f]{40}', str(r.get('sha')))
+            or r.get('model') not in REVIEW_MODELS or r.get('effort') not in REVIEW_EFFORTS):
+        raise ValueError('invalid review request')
+    return {k: r[k] for k in ('pr', 'sha', 'model', 'effort')}
+
+
+def active(unit):
+    return subprocess.run(['/usr/bin/systemctl', 'show', unit, '-p', 'ActiveState', '--value'], capture_output=True,
+                          text=True, check=True, timeout=8).stdout.strip() not in ('inactive', 'failed')
+
+
+def start_review(review, payload, now):
+    """Record what was approved, for the service that posts the review, and start the run."""
+    unit = f"ac-run@review-{review['pr']}.service"
+    if not REVIEWER_TOKEN.is_file():
+        return 'no-token'
+    if active(unit) or active(f"ac-review-post@{review['pr']}.service"):
+        return 'running'
+    folder = STATE_DIR / 'reviews'
+    folder.mkdir(mode=0o700, exist_ok=True)
+    grant = {**review, 'id': hashlib.sha256(payload.encode()).hexdigest()[:16], 'at': now}
+    replace(folder / f"{review['pr']}.json", json.dumps(grant))
+    start(unit)
+    return 'queued'
 
 
 def start(unit):
@@ -171,22 +208,26 @@ def start(unit):
 def handle(request, now):
     """Start what the request names and return the reply line."""
     job, _, payload = request.partition(' ')
-    if job == 'passkey-challenge' and not payload:
+    if job == 'passkey-challenge':
+        if payload:
+            review_request(payload)
         with state() as data:
-            return ' '.join(['challenge', new_challenge(data['secret'], now), *data['keys']])
-    if job not in ('batch-triage', 'passkey-register'):
+            return ' '.join(['challenge', new_challenge(data['secret'], now, payload), *data['keys']])
+    if job not in ('batch-triage', 'passkey-register', 'special-review'):
         start(unit_for(request))
         return 'queued'
     try:
         if job == 'passkey-register':
             return register(payload, now)
-        check_passkey(payload, now)
+        msg = json.loads(decode(payload))
+        review = review_request(msg['request']) if job == 'special-review' else None
+        check_passkey(msg, now, msg['request'] if review else '')
     except Exception as e:
         print(f'{job} refused: {type(e).__name__}', file=sys.stderr)
         return 'refused'
-    running = subprocess.run(['/usr/bin/systemctl', 'show', BATCH_UNIT, '-p', 'ActiveState', '--value'],
-                             capture_output=True, text=True, check=True, timeout=8).stdout.strip()
-    if running not in ('inactive', 'failed'):
+    if review:
+        return start_review(review, payload, now)
+    if active(BATCH_UNIT):
         return 'running'
     start(BATCH_UNIT)
     return 'queued'

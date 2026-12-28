@@ -87,6 +87,9 @@ def run_agent(flow, case):
         parts = intent.split('---', 2)
         if len(parts) >= 3:
             intent = parts[2].lstrip('\n')
+    if flow == 'review':
+        with open(os.path.join(SKILLS_DIR, 'post-review.md')) as f:
+            intent = intent.replace('${REVIEW_POSTING}', f.read().split('---', 2)[2].strip())
     prompt = (f"{intent}\n\n--- EVAL CASE ---\nAssess this item and state your "
               f"decision as you would (classification / recommendation / plan). "
               f"Do NOT take any action — this is an offline evaluation.\n"

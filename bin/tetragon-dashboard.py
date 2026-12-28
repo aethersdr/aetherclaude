@@ -4451,6 +4451,113 @@ def deploy_watch():
             _log_exc('deploy_watch', _e, every=600)
         time.sleep(DEPLOY_CHECK_SECS)
 
+# ── Admin console (/admin) ──────────────────────────────────────────────
+# Lists the open PRs and starts special reviews. Reading is open, like the
+# rest of the dashboard: everything shown is public on GitHub. Starting a
+# review takes a passkey, checked by the dispatcher.
+ADMIN_QUERY = '''query($c:String){repository(owner:"aethersdr",name:"AetherSDR"){pullRequests(states:OPEN,first:50,after:$c,
+orderBy:{field:CREATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} nodes{number title url isDraft headRefOid updatedAt
+mergeable reviewDecision author{login} autoMergeRequest{enabledAt} commits(last:1){nodes{commit{statusCheckRollup{state}}}}
+latestOpinionatedReviews(first:50){nodes{state author{login}}} reviewThreads(first:100){nodes{isResolved}}}}}}'''
+_admin_cache = {'at': 0.0, 'prs': []}
+_admin_lock = threading.Lock()
+REVIEW_RESULTS = '/var/lib/ac-review-post'
+
+
+def _admin_pr(n):
+    def login(x):
+        return ((x or {}).get('author') or {}).get('login') or 'ghost'
+    commit = (n['commits']['nodes'] or [{}])[-1].get('commit') or {}
+    author = login(n)
+    return {
+        'number': n['number'], 'title': n['title'], 'url': n['url'], 'author': author, 'draft': n['isDraft'],
+        'sha': n['headRefOid'], 'updated': n['updatedAt'], 'conflicts': n['mergeable'] == 'CONFLICTING',
+        'checks': (commit.get('statusCheckRollup') or {}).get('state') or 'NONE',
+        'decision': n['reviewDecision'], 'auto_merge': bool(n['autoMergeRequest']),
+        'objections': [login(r) for r in n['latestOpinionatedReviews']['nodes'] if r['state'] == 'CHANGES_REQUESTED'],
+        'threads': sum(not t['isResolved'] for t in n['reviewThreads']['nodes']),
+        'blocked': 'Draft' if n['isDraft'] else "AetherClaude's own PR" if author in ('AetherClaude', 'aethersdr-agent') else None,
+    }
+
+
+def _admin_fetch_prs():
+    import urllib.request
+    _webhook_gh_get('branches/main')   # keeps the App token fresh
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({'https': 'http://127.0.0.1:8888'}))
+    prs, cursor = [], None
+    while True:
+        req = urllib.request.Request(
+            'https://api.github.com/graphql', data=json.dumps({'query': ADMIN_QUERY, 'variables': {'c': cursor}}).encode(),
+            headers={'Authorization': f'token {_webhook_gh_token["value"]}', 'User-Agent': 'AetherClaude-Dashboard'})
+        with opener.open(req, timeout=20) as r:
+            page = json.loads(r.read())['data']['repository']['pullRequests']
+        prs += [_admin_pr(n) for n in page['nodes']]
+        if not page['pageInfo']['hasNextPage']:
+            return prs
+        cursor = page['pageInfo']['endCursor']
+
+
+def _json_file(path):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def special_review_state(number, now=None):
+    """What the console shows for a PR's last special review, or None."""
+    base = f'{AC_STATE}/reviews/{number}'
+    asked = _json_file(base + '.json')
+    if not asked:
+        return None
+    out = {k: asked.get(k) for k in ('sha', 'model', 'effort', 'at')}
+    result, failed = _json_file(f'{REVIEW_RESULTS}/{number}.json'), _json_file(base + '.failed.json')
+    if result.get('id') == asked['id']:
+        return {**out, 'state': result['state'], 'message': result['message'], 'url': result.get('url')}
+    if failed.get('id') == asked['id']:
+        return {**out, 'state': 'failed', 'message': failed['message']}
+    now = now or time.time()
+    try:
+        posting = now - os.path.getmtime(base + '.verdict.json') < 300
+    except OSError:
+        posting = False
+    if _orchestrator_alive(f'review-{number}') or posting or now - asked['at'] < 120:
+        return {**out, 'state': 'running', 'message': 'Review in progress.'}
+    return {**out, 'state': 'failed', 'message': 'The run ended without a result.'}
+
+
+def admin_prs():
+    with _admin_lock:
+        if time.time() - _admin_cache['at'] > 30:
+            _admin_cache.update(prs=_admin_fetch_prs(), at=time.time())
+        prs = _admin_cache['prs']
+    return {'prs': [{**p, 'review': special_review_state(p['number'])} for p in prs]}
+
+
+def _record_special_review(request, payload):
+    """After the dispatcher accepted the passkey: what the waiting run reads."""
+    import hashlib, uuid
+    asked = json.loads(base64.urlsafe_b64decode(request + '=' * (-len(request) % 4)))
+    number, folder = asked['pr'], f'{AC_STATE}/reviews'
+    os.makedirs(folder, mode=0o755, exist_ok=True)
+    os.chmod(folder, 0o755)
+    trace_id = str(uuid.uuid4())
+    asked = {**{k: asked[k] for k in ('pr', 'sha', 'model', 'effort')},
+             'id': hashlib.sha256(payload.encode()).hexdigest()[:16], 'at': int(time.time())}
+    # The run starts on trace-id, so that one goes last.
+    for path, text in ((f'{folder}/{number}.json', json.dumps(asked)),
+                       (f'{AC_STATE}/trigger-event.review-{number}', 'special_review:requested'),
+                       (f'{AC_STATE}/trace-id.review-{number}', trace_id)):
+        with open(path + '.new', 'w') as f:
+            f.write(text)
+        os.replace(path + '.new', path)
+    with lock:
+        append_event({'time': now_utc_iso(), 'type': 'WEBHOOK', 'uid': 0, 'binary': 'trigger',
+                      'args': f"Special review of PR #{number} started from the admin console ({asked['model']}, {asked['effort']})",
+                      'policy': '', 'is_agent': True, 'source': 'webhook', 'trace_id': trace_id})
+
+
 # ── Batch triage button ─────────────────────────────────────────────────
 # The dispatcher checks passkeys, not this process; see bin/dispatch.py. One
 # passkey message is in flight at a time, so a flood never uses up the
@@ -4460,11 +4567,15 @@ PASSKEY_REPLIES = {
     'running': (409, 'A batch triage is already running.'),
     'refused': (403, 'The host did not accept this passkey. It may not be approved yet.'),
     'full': (429, 'Too many passkeys are waiting for approval. Try again in 15 minutes.'),
+    'no-token': (503, "The reviewer account's token is not stored on the host yet."),
 }
+REVIEW_REPLIES = {'queued': (202, 'Review started.'), 'running': (409, 'A review of this PR is already running.')}
 PASSKEY_REQUESTS = {
     '/api/passkey-challenge': ('passkey-challenge', ()),
     '/api/passkey-register': ('passkey-register', ('id', 'key', 'client', 'auth')),
     '/api/batch-triage': ('batch-triage', ('id', 'signature', 'client', 'auth')),
+    '/api/review-challenge': ('passkey-challenge', ('request',)),
+    '/api/special-review': ('special-review', ('id', 'signature', 'client', 'auth', 'request')),
 }
 _passkey_attempt = threading.Lock()
 
@@ -4480,18 +4591,23 @@ def passkey_request(path, body):
     if not valid:
         return 400, {'message': 'Malformed passkey message.'}
     if not LINUX:
-        return 501, {'message': 'Batch triage can only be started from here on the Linux host.'}
+        return 501, {'message': 'This can only be started from here on the Linux host.'}
     if not _passkey_attempt.acquire(blocking=False):
         return 429, {'message': 'Another attempt is being checked. Try again.'}
     try:
         from ac_request import send
         payload = base64.urlsafe_b64encode(json.dumps(msg).encode()).rstrip(b'=').decode()
+        if path == '/api/review-challenge':
+            payload = msg['request']
         word, *rest = send(f'{job} {payload}' if fields else job).split(' ')
         if word == 'challenge' and rest:
             return 200, {'challenge': rest[0], 'ids': rest[1:]}
         if word == 'code' and rest:
             return 200, {'code': rest[0]}
-        status, message = PASSKEY_REPLIES.get(word, (503, 'The job dispatcher refused the request.'))
+        replies = {**PASSKEY_REPLIES, **REVIEW_REPLIES} if job == 'special-review' else PASSKEY_REPLIES
+        status, message = replies.get(word, (503, 'The job dispatcher refused the request.'))
+        if status == 202 and job == 'special-review':
+            _record_special_review(msg['request'], payload)
         return status, {'message': message}
     except Exception as e:
         _log_exc('passkey', e)
@@ -7166,6 +7282,7 @@ body::after{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;
     <summary>Links &#9662;</summary>
     <div class="hmenu-list">
       <a href="/agent-walk" target="_blank">Agent Walk &#x2197;</a>
+      <a href="/admin" target="_blank">Admin Console &#x2197;</a>
       <a href="/leaderboard" target="_blank">Leaderboard &#x2197;</a>
       <a href="/codegraph" target="_blank">Codegraph &#x2197;</a>
       <a href="/cartographer" target="_blank">Cartographer &#x2197;</a>
@@ -12254,6 +12371,17 @@ class H(BaseHTTPRequestHandler):
             # Point the static "Galileo console" links at the configured instance
             # (the per-trace deep-links already resolve via GALILEO_CONSOLE).
             self._send_body(HTML.replace('https://app.galileo.ai/', GALILEO_CONSOLE + '/').encode(), 'text/html')
+        elif self.path == '/admin' or self.path.startswith('/admin?'):
+            page = open(os.path.join(os.path.dirname(os.path.realpath(__file__)), 'admin.html'), 'rb').read()
+            self._send_body(page, 'text/html', extra_headers=(
+                ('Cache-Control', 'no-cache'), ('Content-Security-Policy', "frame-ancestors 'none'")))
+        elif self.path == '/api/admin/prs':
+            try:
+                status, reply = 200, admin_prs()
+            except Exception as _e:
+                _log_exc('admin.prs', _e)
+                status, reply = 502, {'message': 'GitHub did not answer. Try again shortly.'}
+            self._send_body(json.dumps(reply).encode(), 'application/json', status, (('Cache-Control', 'no-store'),))
         elif self.path == '/leaderboard' or self.path.startswith('/leaderboard?'):
             # Contributor standings page; read from disk per request so a
             # page edit needs no restart.
@@ -14418,7 +14546,7 @@ a{{color:#0a6aba}}
                 status, reply = 413, {'message': 'Request too large.'}
             else:
                 status, reply = passkey_request(self.path, self.rfile.read(int(length)))
-            if status == 202:
+            if status == 202 and self.path == '/api/batch-triage':
                 with lock:
                     append_event({'time': now_utc_iso(), 'type': 'WEBHOOK', 'uid': 0, 'binary': 'trigger',
                                   'args': 'Batch triage started from the dashboard', 'policy': '',
