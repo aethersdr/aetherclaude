@@ -358,6 +358,8 @@ class Console(unittest.TestCase):
     def test_the_page_offers_what_the_dispatcher_accepts(self):
         page, source = (ROOT / 'bin/admin.html').read_text(), (ROOT / 'bin/dispatch.py').read_text()
         dialog = page[page.index('<dialog'):page.index('</dialog>')]
+        self.assertIn('<input id="merge" type="checkbox">', dialog)
+        self.assertIn("$('merge').checked=false;merge()", page)
         for name in ('model', 'effort'):
             self.assertIn(f'<select id="{name}">', dialog)
             options = re.findall(r'value="([^"]+)"', re.search(f'<select id="{name}">(.*?)</select>', page)[1])
