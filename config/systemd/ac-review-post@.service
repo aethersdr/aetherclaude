@@ -1,0 +1,27 @@
+[Unit]
+Description=Post the approved special review of PR %i
+
+[Service]
+Type=oneshot
+User=acreview
+LoadCredential=token:/etc/aetherclaude/reviewer-token
+LoadCredential=grant:/var/lib/ac-dispatch/reviews/%i.json
+StateDirectory=ac-review-post
+StateDirectoryMode=0755
+UMask=0022
+ExecStart=/usr/bin/python3 -I /srv/aetherclaude/repo/bin/post_review.py post %i /srv/aetherclaude/state/reviews/%i.verdict.json
+TimeoutStartSec=5min
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectProc=invisible
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=yes

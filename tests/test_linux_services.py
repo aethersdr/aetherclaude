@@ -156,8 +156,54 @@ class Passkeys(unittest.TestCase):
         self.assertEqual(self.triage(key=key), 'queued')
         self.assertEqual(self.register(key=ec.generate_private_key(ec.SECP384R1())), 'refused')
 
+    REVIEW = {'pr': 42, 'sha': 'a' * 40, 'model': 'claude-opus-5-6', 'effort': 'high'}
+
+    def review(self, asked=None, signed=None, **kw):
+        """Ask for one review with a passkey response made for another one, or the same."""
+        def text(r):
+            return dispatch.encode(json.dumps(r or self.REVIEW).encode())
+        challenge = dispatch.handle('passkey-challenge ' + text(signed or asked), 0).split(' ')[1]
+        msg = json.loads(dispatch.decode(self.message('webauthn.get', challenge=challenge, **kw)))
+        return dispatch.handle('special-review ' + dispatch.encode(json.dumps({**msg, 'request': text(asked)}).encode()), 0)
+
+    def test_a_review_passkey_covers_one_request(self):
+        token = self.dir / 'token'
+        with mock.patch.object(dispatch, 'REVIEWER_TOKEN', token):
+            self.assertEqual(self.review(), 'refused')
+            self.approve(self.register().split(' ')[1])
+            self.assertEqual(self.review(), 'no-token')
+            token.write_text('x')
+            for other in ({'pr': 43}, {'sha': 'b' * 40}, {'model': 'claude-fable-5-2'}, {'effort': 'low'}):
+                self.assertEqual(self.review({**self.REVIEW, **other}, signed=self.REVIEW), 'refused')
+            self.assertEqual(self.started, [])
+            self.assertEqual(self.review(), 'queued')
+            self.assertEqual(self.started, ['ac-run@review-42.service'])
+            grant = json.loads((self.dir / 'reviews/42.json').read_text())
+            self.assertEqual({k: grant[k] for k in self.REVIEW}, self.REVIEW)
+            self.active = 'active'
+            self.assertEqual(self.review(), 'running')
+            self.assertEqual(json.loads((self.dir / 'reviews/42.json').read_text()), grant)
+
+    def test_other_challenges_do_not_start_a_review(self):
+        self.approve(self.register().split(' ')[1])
+        msg = json.loads(dispatch.decode(self.message('webauthn.get')))
+        request = dispatch.encode(json.dumps(self.REVIEW).encode())
+        self.assertEqual(dispatch.handle('special-review ' + dispatch.encode(json.dumps({**msg, 'request': request}).encode()), 0),
+                         'refused')
+        challenge = dispatch.handle('passkey-challenge ' + request, 0).split(' ')[1]
+        self.assertEqual(self.triage(challenge=challenge), 'refused')
+        self.assertEqual(self.started, [])
+
+    def test_review_requests_are_checked(self):
+        for bad in ({'pr': 0}, {'pr': '42'}, {'pr': True}, {'sha': 'main'}, {'model': 'other'}, {'effort': 'huge'}):
+            with self.assertRaises(ValueError):
+                dispatch.review_request(dispatch.encode(json.dumps({**self.REVIEW, **bad}).encode()))
+        self.assertEqual(dispatch.unit_for('post-review-42'), 'ac-review-post@42.service')
+        with self.assertRaises(ValueError):
+            dispatch.unit_for('review-42')
+
     def test_malformed_requests(self):
-        for request in ('batch-triage', 'batch-triage ', 'batch-triage 123456', 'passkey-register e30', 'batch-triage W10'):
+        for request in ('batch-triage', 'special-review', 'special-review e30', 'batch-triage ', 'batch-triage 123456', 'passkey-register e30', 'batch-triage W10'):
             self.assertEqual(dispatch.handle(request, 0), 'refused')
         with self.assertRaises(ValueError):
             dispatch.handle('passkey-challenge x', 0)
@@ -193,6 +239,23 @@ class PasskeyRequests(unittest.TestCase):
                          ('batch-triage', {'id': 'aa', 'signature': 'bb', 'client': 'cc', 'auth': 'dd'}))
         self.assertEqual(self.post(b'{}', 'challenge abc id1 id2', '/api/passkey-challenge'),
                          (200, {'challenge': 'abc', 'ids': ['id1', 'id2']}, ['passkey-challenge']))
+
+    def test_an_accepted_review_is_recorded_for_the_run(self):
+        asked = {'pr': 42, 'sha': 'a' * 40, 'model': 'claude-opus-5-6', 'effort': 'max'}
+        request = dispatch.encode(json.dumps(asked).encode())
+        body = json.dumps({**json.loads(self.GOOD), 'request': request}).encode()
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(self.dash, 'AC_STATE', tmp), \
+             mock.patch.object(self.dash, 'append_event'):
+            self.assertEqual(self.post(body, 'refused', '/api/special-review')[0], 403)
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+            status, _, sent = self.post(body, 'queued', '/api/special-review')
+            self.assertEqual(status, 202)
+            stored = json.loads(Path(tmp, 'reviews/42.json').read_text())
+            self.assertEqual({k: stored[k] for k in asked}, asked)
+            self.assertEqual(stored['id'], hashlib.sha256(sent[0].split(' ')[1].encode()).hexdigest()[:16])
+            self.assertEqual(Path(tmp, 'trigger-event.review-42').read_text(), 'special_review:requested')
+            self.assertTrue(Path(tmp, 'trace-id.review-42').exists())
+            self.assertEqual(self.post(body, 'challenge abc id1', '/api/review-challenge')[2], ['passkey-challenge ' + request])
 
     def test_malformed_messages_are_not_sent(self):
         for body in (b'', b'[]', b'{}', self.GOOD.replace(b'"aa"', b'1'), self.GOOD.replace(b'aa', b'a\\nbuild'),

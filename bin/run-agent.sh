@@ -28,6 +28,11 @@ fi
 # Per-key state files. The dashboard /webhook handler writes trace-id
 # and trigger-event before spawning us; we read+delete them.
 TRACE_FILE="$AC_STATE/trace-id.${LOCK_KEY}"
+# A special review is started by the dispatcher; the dashboard writes the files
+# only once the passkey was accepted.
+if [[ "$LOCK_KEY" == review-* ]]; then
+    for _ in {1..40}; do [ -f "$TRACE_FILE" ] && break; sleep 0.5; done
+fi
 if [ ! -f "$TRACE_FILE" ]; then
     echo "$(date "+%Y-%m-%dT%H:%M:%S") No trace-id state file for ${LOCK_KEY}, exiting" >> "$AC_LOGS/orchestrator.log" 2>/dev/null
     exit 0
@@ -870,15 +875,15 @@ run_claude() {
             CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=$((CLAUDE_BACKGROUND_WAIT * 1000)) \
             OTEL_RESOURCE_ATTRIBUTES="aetherclaude.trace_id=${AETHER_TRACE_ID:-none},aetherclaude.run=${LOCK_KEY:-none}" \
             claude -p "$prompt" \
-                --model claude-opus-5-6 \
-                --effort low \
+                --model "${REVIEW_MODEL:-claude-opus-5-6}" \
+                --effort "${REVIEW_EFFORT:-low}" \
                 --session-id "$claude_session_id" \
                 --setting-sources user \
                 --settings "$telemetry_settings" \
                 --strict-mcp-config \
                 --permission-mode bypassPermissions \
                 --allowedTools "$allowed_tools" \
-                --disallowedTools "Bash(sudo *),Bash(curl *),Bash(wget *),Bash(rm -rf *),Bash(ssh *),Bash(scp *),Bash(nc *),Bash(ncat *),Bash(dd *),Bash(mount *),Bash(chmod *),Bash(chown *),Bash(chsh *),Bash(passwd *),Bash(brew *),Bash(npm *),Bash(pip *),Bash(nft *),Bash(systemctl *),Bash(cat $AC_HOME/.env),Bash(cat $AC_HOME/.git-credentials),Bash(cat $AC_HOME/.github-app-key.pem),Bash(echo \$*),Bash(env),Bash(printenv),Bash(set),Bash(git diff --no-index *),Bash(git *--no-index*),Read(/$AC_HOME/.env),Read(/$AC_HOME/.env.*),Read(/$AC_HOME/.git-credentials),Read(/$AC_HOME/.github-app-key.pem),Read(/$AC_HOME/.claude/.credentials.json),Read(/$AC_HOME/.ssh/**),Edit(/$AC_HOME/.env),Edit(/$AC_HOME/.claude/settings.json),WebFetch,WebSearch" \
+                --disallowedTools "Bash(sudo *),Bash(curl *),Bash(wget *),Bash(rm -rf *),Bash(ssh *),Bash(scp *),Bash(nc *),Bash(ncat *),Bash(dd *),Bash(mount *),Bash(chmod *),Bash(chown *),Bash(chsh *),Bash(passwd *),Bash(brew *),Bash(npm *),Bash(pip *),Bash(nft *),Bash(systemctl *),Bash(cat $AC_HOME/.env),Bash(cat $AC_HOME/.git-credentials),Bash(cat $AC_HOME/.github-app-key.pem),Bash(echo \$*),Bash(env),Bash(printenv),Bash(set),Bash(git diff --no-index *),Bash(git *--no-index*),Read(/$AC_HOME/.env),Read(/$AC_HOME/.env.*),Read(/$AC_HOME/.git-credentials),Read(/$AC_HOME/.github-app-key.pem),Read(/$AC_HOME/.claude/.credentials.json),Read(/$AC_HOME/.ssh/**),Edit(/$AC_HOME/.env),Edit(/$AC_HOME/.claude/settings.json),WebFetch,WebSearch${REVIEW_DENY:+,$REVIEW_DENY}" \
                 ${system_prompt_args[@]+"${system_prompt_args[@]}"} \
                 --mcp-config "$AC_HOME/.claude/mcp-servers.json" \
             >> "$logfile" 2>&1 &
@@ -1571,6 +1576,7 @@ list_pr_files for the remainder before commenting on anything below this point]"
     # Detector (runs after). Best-effort: if checkout fails, both are skipped
     # and the review still runs on the diff alone.
     local pr_worktree="$AC_WORKTREES/pr-${pr_number}"
+    [ -z "${SPECIAL_REVIEW:-}" ] || pr_worktree="$AC_WORKTREES/review-${pr_number}"
     local have_pr_worktree=0
     rm -rf "$pr_worktree" 2>/dev/null
     git -C "$WORKSPACE" worktree prune 2>/dev/null || true
@@ -1579,6 +1585,13 @@ list_pr_files for the remainder before commenting on anything below this point]"
         have_pr_worktree=1
     else
         log "PR #${pr_number}: could not check out head — CodeGuard + Antares skipped"
+    fi
+    # A verdict counts for one commit, so it is judged on exactly that commit.
+    if [ -n "${SPECIAL_REVIEW:-}" ] \
+       && [ "$(git -C "$pr_worktree" rev-parse HEAD 2>/dev/null || true)" != "$SPECIAL_SHA" ]; then
+        SPECIAL_FAILURE="The PR has newer commits than the one you approved for review, or it could not be checked out."
+        git -C "$WORKSPACE" worktree remove "$pr_worktree" --force 2>/dev/null || true
+        return 1
     fi
 
     # Cisco CodeGuard static analysis on the PR's changed files (advisory).
@@ -1659,8 +1672,15 @@ list_pr_files for the remainder before commenting on anything below this point]"
     local security_audit
     security_audit=$(otel_step "security triage" security_audit_block "$pr_head_path" "${codeguard_json:-}" "$pr_number" "PR" "$audit_forced_by" "$blast_reason")
 
-    local prompt
-    prompt=$(render_skill_full "review-pr" "PR_NUMBER" "$pr_number" "PR_TITLE" "$pr_title" "PR_AUTHOR" "$pr_author" "PR_FILES" "$pr_files" "PR_DIFF" "$sanitized_diff" "COPILOT_COMMENTS" "$copilot_comments" "PR_COMMITS" "$commit_signatures" "CODEGUARD_FINDINGS" "$codeguard_block" "PR_HEAD_PATH" "$pr_head_path" "SECURITY_AUDIT" "$security_audit" "BLAST_RADIUS" "$blast_block" "BUILD_REPORT" "${PR_BUILD_REPORT:-There is no debug build result for this PR.}")
+    local prompt posting review_goal
+    if [ -n "${SPECIAL_REVIEW:-}" ]; then
+        posting=$(render_skill "$(load_skill special-review)" "PR_HEAD_PATH" "$pr_head_path" "OPEN_ITEMS" "$(sanitize_input "$SPECIAL_ITEMS")")
+        review_goal="your final message holds the review body and a review-verdict block that judges every open item"
+    else
+        posting=$(render_skill "$(load_skill post-review)" "PR_NUMBER" "$pr_number")
+        review_goal="create_pr_review has been called successfully on PR #${pr_number} with event COMMENT, carrying a scope section and a \"what I tried to break\" section, OR stop after 40 turns"
+    fi
+    prompt=$(render_skill_full "review-pr" "REVIEW_POSTING" "$posting" "REVIEW_GOAL" "$review_goal" "PR_NUMBER" "$pr_number" "PR_TITLE" "$pr_title" "PR_AUTHOR" "$pr_author" "PR_FILES" "$pr_files" "PR_DIFF" "$sanitized_diff" "COPILOT_COMMENTS" "$copilot_comments" "PR_COMMITS" "$commit_signatures" "CODEGUARD_FINDINGS" "$codeguard_block" "PR_HEAD_PATH" "$pr_head_path" "SECURITY_AUDIT" "$security_audit" "BLAST_RADIUS" "$blast_block" "BUILD_REPORT" "${PR_BUILD_REPORT:-There is no debug build result for this PR.}")
 
     cd "$WORKSPACE"
     run_claude "$prompt" "$review_log" || {
@@ -1671,6 +1691,7 @@ list_pr_files for the remainder before commenting on anything below this point]"
         return 1
     }
     log "Reviewed PR #${pr_number}"
+    SPECIAL_LOG="$review_log"
     if [ -n "$cg_map" ] && [ -s "$cg_map" ]; then
         local cg_verdicts
         cg_verdicts=$("$TOOL_PYTHON" "$AC_BIN/codeguard-verdicts.py" harvest \
@@ -1679,6 +1700,12 @@ list_pr_files for the remainder before commenting on anything below this point]"
         rm -f "$cg_map"
     fi
     record_action "$pr_number" "review" "reviewed" "success" "$pr_title"
+    # The advisory comments and the Detector belong to the ordinary review.
+    if [ -n "${SPECIAL_REVIEW:-}" ]; then
+        git -C "$WORKSPACE" worktree remove "$pr_worktree" --force 2>/dev/null || true
+        rm -rf "$pr_tmp"
+        return 0
+    fi
 
     # Standalone CodeGuard advisory comment — a durable structured record
     # alongside the review.
@@ -1700,6 +1727,51 @@ list_pr_files for the remainder before commenting on anything below this point]"
         git -C "$WORKSPACE" worktree remove "$pr_worktree" --force 2>/dev/null || true
     fi
     rm -rf "$pr_tmp"
+}
+
+# =====================================================================
+# SKILL: Special review, started with a passkey from the admin console.
+# Claude judges the approved commit and every open change request; the verdict
+# goes to ac-review-post@N, which holds the account that may approve. The run
+# itself posts nothing.
+# =====================================================================
+SPECIAL_FAILURE=""
+special_review() {
+    local token="$1" number="${LOCK_KEY#review-}" dir="$AC_STATE/reviews" request pr
+    local SPECIAL_REVIEW=1 SPECIAL_SHA SPECIAL_ITEMS SPECIAL_LOG="" REVIEW_MODEL REVIEW_EFFORT PR_BUILD_REPORT
+    # Deep thinking writes nothing to the transcript for minutes at a time.
+    local CLAUDE_MAX_IDLE=1800 CLAUDE_HARD_CEILING=14400
+    local REVIEW_DENY="Edit,Write,NotebookEdit,Bash(git push *),Bash(git commit *),Bash(git checkout *)" _t
+    for _t in create_pr_review comment_on_issue comment_on_discussion create_pull_request add_labels remove_label close_issue; do
+        REVIEW_DENY+=",mcp__aetherclaude-github__$_t"
+    done
+    request="$dir/${number}.json"
+    SPECIAL_SHA=$(jq -r '.sha' "$request") && REVIEW_MODEL=$(jq -r '.model' "$request") \
+        && REVIEW_EFFORT=$(jq -r '.effort' "$request") || return 1
+    rm -f "$dir/${number}.verdict.json"
+    log "--- Skill: Special review of PR #${number} at ${SPECIAL_SHA:0:10} (${REVIEW_MODEL}, ${REVIEW_EFFORT}) ---"
+    PR_BUILD_REPORT=$(otel_step "debug build" pr_build_report "$number" "$SPECIAL_SHA")
+    token=$(get_app_token)
+    pr=$(github_api GET "/repos/${REPO}/pulls/${number}" "$token")
+    SPECIAL_ITEMS=$(echo "$token" | "$TOOL_PYTHON" "$AC_BIN/post_review.py" items "$number" "$dir/${number}.items.json" 2>>"$LOGDIR/orchestrator.log") \
+        || { SPECIAL_FAILURE="${SPECIAL_ITEMS:-The open change requests could not be read.}"; return 1; }
+    review_single_pr "$number" "$(echo "$pr" | jq -r '.title')" "$(echo "$pr" | jq -r '.user.login')" "$token" || return 1
+    SPECIAL_FAILURE=$("$TOOL_PYTHON" "$AC_BIN/post_review.py" submit "$request" "$SPECIAL_LOG" "$dir/${number}.items.json" \
+        "$dir/${number}.verdict.json" "$LAST_CLAUDE_SESSION_ID" 2>>"$LOGDIR/orchestrator.log") || return 1
+    "$TOOL_PYTHON" -c 'import sys; sys.path.insert(0, sys.argv[1]); from ac_request import request_job; request_job(sys.argv[2])' \
+        "$AC_BIN" "post-review-${number}" 2>>"$LOGDIR/orchestrator.log" \
+        || { SPECIAL_FAILURE="The posting service did not start."; return 1; }
+    log "PR #${number}: verdict handed to the posting service"
+}
+
+# Tell the console why a special review ended without a verdict.
+skill_special_review() {
+    local file="$AC_STATE/reviews/${LOCK_KEY#review-}"
+    rm -f "$file.failed.json"
+    special_review "$1" && return 0
+    log "ERROR: special review ${LOCK_KEY} failed: ${SPECIAL_FAILURE:-Claude did not finish.}"
+    jq -n --arg id "$(jq -r '.id' "$file.json" 2>/dev/null || true)" --arg m "${SPECIAL_FAILURE:-Claude did not finish.}" \
+        '{id: $id, message: $m}' > "$file.failed.json" || true
 }
 
 # =====================================================================
@@ -3255,6 +3327,10 @@ case "$TRIGGER_EVENT" in
     release)
         : # release-notes is a separate script — no skill/tool scan
         ;;
+    special_review)
+        EVENT_SKILLS="review-pr,special-review"
+        EVENT_TOOLS="read_issue,list_issue_comments,list_pr_files,get_pr_diff,get_check_runs,get_ci_run_log"
+        ;;
     "")
         EVENT_SKILLS="all"
         EVENT_TOOLS="all"
@@ -3493,6 +3569,7 @@ run_explain_ci=0
 run_review_prs=0
 run_detect_duplicates=0
 run_delete_branch=0
+run_special_review=0
 
 case "$TRIGGER_EVENT" in
     issues)
@@ -3567,6 +3644,9 @@ case "$TRIGGER_EVENT" in
         run_review_prs=1
         run_process_issues=1
         ;;
+    special_review)
+        run_special_review=1
+        ;;
     release)
         # Release published — generate / refresh release notes. Done as a
         # detached one-shot so it doesn't hold the orchestrator's lock or
@@ -3597,6 +3677,7 @@ case "$TRIGGER_EVENT" in
 esac
 
 # Quick skills (no Claude Code, template-based)
+[ "$run_special_review" = "1" ] && otel_step "skill special_review" skill_special_review "$APP_TOKEN"
 [ "$run_delete_branch" = "1" ] && otel_step "skill delete_rejected_branch" skill_delete_rejected_branch "$APP_TOKEN"
 [ "$run_first_timers" = "1" ] && otel_step "skill welcome_first_timers" skill_welcome_first_timers "$APP_TOKEN"
 [ "$run_bug_reports" = "1" ] && otel_step "skill check_bug_reports" skill_check_bug_reports "$APP_TOKEN"

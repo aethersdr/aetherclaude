@@ -5,3 +5,4 @@ u       acbuild       -    "AetherSDR Ninja builder"  /srv/aetherclaude/build  /
 g       acjobs        -    -
 u       accheck       -    "AetherSDR PR builder"  /  /usr/bin/nologin
 u       acgraph       -    "Code graph extractor"  /srv/aetherclaude/graph-source  /usr/bin/nologin
+u       acreview      -    "Posts approved PR reviews"  /  /usr/bin/nologin

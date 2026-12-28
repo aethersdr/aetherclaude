@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AetherClaude Admin Console</title>
+<style>
+:root{--bg:#060b13;--bg-2:#0e1a2a;--panel:rgba(18,34,56,.55);--ink:#eaf2fb;--ink-soft:#c4d4e8;--muted:#8598b4;--line:rgba(120,165,210,.12);--line-hi:rgba(120,190,230,.28);--accent:#3aa7ff;--accent-bright:#5de3ff;--good:#35b97e;--warn:#d6a23c;--crit:#f0687f;--sans:-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,Roboto,sans-serif}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--ink-soft);font:13px/1.45 var(--sans);padding:24px 16px}
+.wrap{max-width:1280px;margin:0 auto}
+a{color:var(--accent-bright);text-decoration:none}a:hover{text-decoration:underline}
+h1{font-size:20px;font-weight:400;color:var(--accent-bright)}
+.sub{color:var(--muted);margin-top:4px;max-width:80ch}
+.bar{display:flex;flex-wrap:wrap;gap:12px;align-items:end;margin:18px 0 12px}
+label{display:grid;gap:4px;font-size:11px;color:var(--muted)}
+select,input,button{font:inherit;background:var(--bg-2);color:var(--ink);border:1px solid var(--line-hi);border-radius:8px;padding:7px 11px}
+button{cursor:pointer}button:hover:not(:disabled){border-color:var(--accent)}button:disabled{opacity:.45;cursor:default}
+button.go{background:#1668a8;border-color:#1668a8;color:#fff}
+:focus-visible{outline:2px solid var(--accent-bright);outline-offset:2px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow-x:auto}
+table{width:100%;border-collapse:collapse;min-width:940px}
+th{font-size:11px;font-weight:500;color:var(--muted);text-align:left;padding:10px;border-bottom:1px solid var(--line)}
+td{padding:10px;border-bottom:1px solid var(--line);vertical-align:top}
+tr:last-child td{border-bottom:0}
+.t{color:var(--ink)}.m{color:var(--muted);font-size:12px}
+.good{color:var(--good)}.warn{color:var(--warn)}.crit{color:var(--crit)}
+#msg{min-height:1.5em;margin-bottom:8px;color:var(--ink)}
+dialog{margin:auto;max-width:520px;background:#0b1624;color:var(--ink-soft);border:1px solid var(--line-hi);border-radius:14px;padding:20px}
+dialog::backdrop{background:rgba(0,0,0,.6)}dialog h2{font-size:16px;font-weight:500;color:var(--ink);margin-bottom:10px}
+dialog p{margin-bottom:10px}.acts{display:flex;gap:10px;justify-content:flex-end;margin-top:14px}
+</style></head><body><div class="wrap">
+<h1>AetherClaude Admin Console</h1>
+<p class="sub">Open AetherSDR pull requests. A special review can approve a PR or request changes. Each one needs your passkey and covers only the version shown here, so start it again after new commits.</p>
+<div class="bar">
+<label>Model<select id="model"><option value="claude-opus-5-6">Opus 5.6</option><option value="claude-fable-5-2">Fable 5.2</option><option value="claude-sonnet-5-6">Sonnet 5.6</option><option value="claude-haiku-5-5">Haiku 5.5</option></select></label>
+<label>Effort<select id="effort"><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="xhigh">Extra high</option><option value="max">Max</option></select></label>
+<label>Find<input id="find" type="search" placeholder="Number, title or author"></label>
+<button id="refresh">Refresh</button><button id="add">Add a passkey</button>
+</div>
+<p id="msg" role="status"></p>
+<div class="panel"><table><thead><tr><th>Pull request</th><th>Checks</th><th>Reviews</th><th>Special review</th><th></th></tr></thead><tbody id="rows"><tr><td colspan="5">Loading…</td></tr></tbody></table></div>
+<dialog id="ask"><h2 id="ask-t"></h2><p id="ask-d"></p>
+<p>If nothing is left to fix, AetherClaude approves, <b>dismisses every other change request</b>, resolves the open threads and <b>arms auto-merge</b>. A PR with nothing left to wait for merges right away. Otherwise it requests changes and lists what is open.</p>
+<div class="acts"><button id="ask-no">Cancel</button><button id="ask-yes" class="go">Start with passkey</button></div></dialog>
+</div><script>
+const $=id=>document.getElementById(id),msg=t=>{$('msg').textContent=t};
+const b64u=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replaceAll('+','-').replaceAll('/','_').replaceAll('=','');
+const unb64u=s=>Uint8Array.from(atob(s.replaceAll('-','+').replaceAll('_','/')),c=>c.charCodeAt(0));
+let prs=[],busy=false;
+function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e}
+function link(url,text){const a=el('a','',text);if(/^https:\/\/github\.com\//.test(url||''))a.href=url;a.target='_blank';a.rel='noopener';return a}
+async function post(path,body){const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});return {status:r.status,...await r.json()}}
+const CHECKS={SUCCESS:['good','Passed'],FAILURE:['crit','Failed'],ERROR:['crit','Failed'],PENDING:['warn','Running'],EXPECTED:['warn','Waiting'],NONE:['m','None']};
+const STATES={running:['warn','In progress'],approved:['good','Approved'],changes_requested:['warn','Changes requested'],incomplete:['crit','Approved, not armed'],stopped:['crit','Not posted'],error:['crit','Not posted'],failed:['crit','Failed']};
+const pick=(id,v)=>{const o=[...$(id).options].find(o=>o.value===v);return o?o.text:v};
+function row(p){
+const tr=el('tr'),pr=el('td'),ch=el('td'),rv=el('td'),sp=el('td'),ac=el('td');
+pr.append(link(p.url,'#'+p.number+' '),el('span','t',p.title),el('div','m',p.author+' · '+p.sha.slice(0,7)+(p.draft?' · draft':'')));
+const c=CHECKS[p.checks]||['m',p.checks];ch.append(el('div',c[0],c[1]));if(p.conflicts)ch.append(el('div','crit','Conflicts with main'));
+if(p.objections.length)rv.append(el('div','warn','Changes requested: '+p.objections.join(', ')));
+else rv.append(p.decision==='APPROVED'?el('div','good','Approved'):el('div','m','Waiting for review'));
+if(p.threads)rv.append(el('div','warn',p.threads+(p.threads===1?' open thread':' open threads')));
+if(p.auto_merge)rv.append(el('div','good','Auto-merge armed'));
+const r=p.review;
+if(r){const s=STATES[r.state]||['m',r.state];sp.append(el('div',s[0],s[1]),el('div','m',pick('model',r.model)+', '+pick('effort',r.effort).toLowerCase()+' · '+r.sha.slice(0,7)));
+if(r.state!=='running')sp.append(el('div','m',r.message));if(r.url)sp.append(link(r.url,'Open review'));
+if(r.sha!==p.sha&&r.state!=='running')sp.append(el('div','warn','New commits since. Ready for another review.'));}
+else sp.append(el('div','m','None yet'));
+const b=el('button','',r?'Review again':'Review');b.disabled=busy||!!p.blocked||(r&&r.state==='running')||!window.PublicKeyCredential;b.setAttribute('aria-label',b.textContent+' PR '+p.number);
+b.onclick=()=>ask(p);ac.append(b);if(p.blocked)ac.append(el('div','m',p.blocked));
+tr.append(pr,ch,rv,sp,ac);return tr}
+function draw(){const q=$('find').value.trim().toLowerCase().replace(/^#/,'');
+const list=prs.filter(p=>!q||(p.number+' '+p.title+' '+p.author).toLowerCase().includes(q));
+if(!list.length){const td=el('td','m',prs.length?'No PR matches.':'No open PRs.');td.colSpan=5;const tr=el('tr');tr.append(td);$('rows').replaceChildren(tr);return}
+$('rows').replaceChildren(...list.map(row))}
+async function load(){try{const r=await fetch('/api/admin/prs');const d=await r.json();if(!r.ok)throw new Error(d.message);prs=d.prs;draw()}catch(e){msg('The list could not be loaded: '+e.message)}}
+function ask(p){const model=$('model').value,effort=$('effort').value;
+$('ask-t').textContent='Review #'+p.number+' with '+pick('model',model)+', '+pick('effort',effort).toLowerCase()+' effort?';
+$('ask-d').textContent=p.title+' ('+p.sha.slice(0,7)+')';
+$('ask-yes').onclick=()=>{$('ask').close();run(()=>review({pr:p.number,sha:p.sha,model,effort}))};$('ask').showModal()}
+async function run(f){busy=true;draw();msg('Waiting for your passkey…');
+try{await f()}catch(e){msg(e.name==='NotAllowedError'?'The passkey request was cancelled or timed out.':e.name==='InvalidStateError'?'This device already has an approved passkey.':'It failed: '+e.message)}
+busy=false;await load()}
+async function review(what){
+const request=b64u(new TextEncoder().encode(JSON.stringify(what)));
+const c=await post('/api/review-challenge',{request});if(!c.challenge)return msg(c.message);
+if(!c.ids.length)return msg('No passkey has been approved yet. Add one first.');
+const k=await navigator.credentials.get({publicKey:{challenge:unb64u(c.challenge),rpId:location.hostname,userVerification:'required',timeout:120000,allowCredentials:c.ids.map(id=>({type:'public-key',id:unb64u(id)}))}});
+msg('Checking…');
+const r=await post('/api/special-review',{request,id:b64u(k.rawId),signature:b64u(k.response.signature),client:b64u(k.response.clientDataJSON),auth:b64u(k.response.authenticatorData)});
+msg('#'+what.pr+': '+r.message)}
+async function addPasskey(){
+const c=await post('/api/passkey-challenge',{});if(!c.challenge)return msg(c.message);
+const k=await navigator.credentials.create({publicKey:{challenge:unb64u(c.challenge),rp:{id:location.hostname,name:'AetherClaude dashboard'},user:{id:crypto.getRandomValues(new Uint8Array(16)),name:'operator',displayName:'AetherClaude operator'},pubKeyCredParams:[{type:'public-key',alg:-7},{type:'public-key',alg:-257}],authenticatorSelection:{residentKey:'preferred',userVerification:'required'},excludeCredentials:c.ids.map(id=>({type:'public-key',id:unb64u(id)})),timeout:120000}});
+const r=await post('/api/passkey-register',{id:b64u(k.rawId),key:b64u(k.response.getPublicKey()),client:b64u(k.response.clientDataJSON),auth:b64u(k.response.getAuthenticatorData())});
+msg(r.code?'Passkey created. Approve it on the host within 15 minutes with this code: '+r.code:r.message)}
+for(const id of ['model','effort']){try{const v=localStorage.getItem('admin-'+id);if(v&&[...$(id).options].some(o=>o.value===v))$(id).value=v}catch{}$(id).onchange=()=>{try{localStorage.setItem('admin-'+id,$(id).value)}catch{}}}
+$('find').oninput=draw;$('refresh').onclick=()=>{msg('');load()};$('add').onclick=()=>run(addPasskey);$('ask-no').onclick=()=>$('ask').close();
+if(!window.PublicKeyCredential){$('add').disabled=true;msg('This browser does not support passkeys.')}
+load();setInterval(()=>{if(!busy&&!document.hidden&&!$('ask').open)load()},30000);
+</script></body></html>
