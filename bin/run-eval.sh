@@ -91,7 +91,7 @@ def run_agent(flow, case):
         # --strict-mcp-config with no --mcp-config: the scorer starts no MCP
         # servers (account-synced plugins included), same isolation as the
         # agent entry points.
-        out = subprocess.run(['claude', '-p', '--model', 'claude-opus-5-6', '--effort', 'low',
+        out = subprocess.run([os.environ['AC_BIN'] + '/claude-run', 'claude', '-p', '--model', 'claude-opus-5-6', '--effort', 'low',
                               '--setting-sources', 'user', '--strict-mcp-config',
                               '--disallowedTools', _SCORER_DISALLOWED],
                              input=prompt, capture_output=True, text=True, timeout=600)

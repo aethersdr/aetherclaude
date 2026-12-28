@@ -112,16 +112,16 @@ class PromptSection(unittest.TestCase):
         function = script[script.index('prepare_attachments() {'):script.index('# --- Label management helpers ---')]
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / 'download-issue-attachments.py').write_text(helper)
-            env = {'PATH': os.environ['PATH'], 'TMPDIR': tmp, 'AC_BIN': tmp, 'LOGDIR': tmp, 'REPO': 'o/r',
+            env = {'PATH': os.environ['PATH'], 'AC_RUN': tmp, 'LOCK_KEY': 'issue-7', 'AC_BIN': tmp, 'LOGDIR': tmp, 'REPO': 'o/r',
                    'TOOL_PYTHON': sys.executable}
             out = subprocess.run(['bash', '-c', f'set -euo pipefail\n{function}\nprepare_attachments 7 tok'],
                                  env=env, capture_output=True, text=True)
             self.assertEqual(out.returncode, 0, out.stderr)
-            return out.stdout, [p.name for p in Path(tmp).glob('attachments-7.*')]
+            return out.stdout, [p.name for p in Path(tmp).glob('attachments-issue-7.7.*')]
 
     def test_section_lists_downloaded_files(self):
         out, dirs = self.call('import sys; assert sys.stdin.read() == "tok\\n"; print(sys.argv[1] + "/a.log\\thttps://u")')
-        self.assertIn('/attachments-7.', out)
+        self.assertIn('/attachments-issue-7.7.', out)
         self.assertIn('← https://u', out)
         self.assertEqual(len(dirs), 1)
 

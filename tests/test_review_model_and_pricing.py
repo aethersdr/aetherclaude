@@ -101,10 +101,11 @@ class ReviewModelTests(unittest.TestCase):
                 stub.write_text('#!/bin/sh\n' + body + '\n')
                 stub.chmod(0o755)
             env = dict(os.environ, HOME=tmp, PATH=tmp + os.pathsep + os.environ['PATH'],
-                       REVIEW_TEST_ARGS=str(capture), HTTPS_PROXY='', HTTP_PROXY='', NO_PROXY='')
+                       REVIEW_TEST_ARGS=str(capture), AC_CLAUDE_SOCKET=tmp + '/none', HTTPS_PROXY='', HTTP_PROXY='', NO_PROXY='')
             command = '\n'.join([
                 'set -euo pipefail',
                 'AC_HOME="$HOME"',
+                'AC_BIN=' + shlex.quote(str(ROOT / 'bin')),
                 'AC_STATE="$HOME/state"',
                 'CLAUDE_ALLOWED_TOOLS_DEFAULT=Read,Glob,Grep',
                 'CLAUDE_HARD_CEILING=60; CLAUDE_MAX_IDLE=60; CLAUDE_BACKGROUND_WAIT=60',

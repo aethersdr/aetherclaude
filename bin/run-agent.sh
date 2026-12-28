@@ -86,6 +86,7 @@ if ! source "$AC_BIN/otel-spans.sh" 2>/dev/null; then
     otel_traceparent() { :; }
 fi
 otel_run_begin
+rm -rf "$AC_RUN/attachments-${LOCK_KEY}".*   # left by a run that was killed
 
 trap '
     rc=$?
@@ -104,6 +105,7 @@ trap '
             >> "$AC_LOGS/orchestrator.log" 2>/dev/null
     fi
     rm -f "$LOCKFILE" "$ACTIVE_TRACE_FILE"
+    rm -rf "$AC_RUN/attachments-${LOCK_KEY}".*
     for _f in "$IMPLEMENT_LOCK_DIR"/aetherclaude-implement-*.lock; do
         [ "$(cat "$_f" 2>/dev/null)" = "$$" ] && rm -f "$_f"
     done
@@ -813,7 +815,7 @@ run_claude() {
             GIT_COMMITTER_NAME="$BOT_GIT_NAME" GIT_COMMITTER_EMAIL="$BOT_GIT_EMAIL" \
             CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=$((CLAUDE_BACKGROUND_WAIT * 1000)) \
             OTEL_RESOURCE_ATTRIBUTES="aetherclaude.trace_id=${AETHER_TRACE_ID:-none},aetherclaude.run=${LOCK_KEY:-none}" \
-            claude -p "$prompt" \
+            "$AC_BIN/claude-run" claude -p "$prompt" \
                 --model "${REVIEW_MODEL:-claude-opus-5-6}" \
                 --effort "${REVIEW_EFFORT:-low}" \
                 --session-id "$claude_session_id" \
@@ -1075,7 +1077,8 @@ render_skill_full() {
 # prompt section on stdout, or nothing if there are no attachments.
 prepare_attachments() {
     local issue_number="$1" token="$2" dest mapping
-    dest=$(mktemp -d "${TMPDIR:-/tmp}/attachments-${issue_number}.XXXXXX") || return 0
+    # Not in /tmp: Claude's service has its own.
+    dest=$(mktemp -d "$AC_RUN/attachments-${LOCK_KEY}.${issue_number}.XXXXXX") || return 0
     mapping=$(echo "$token" | "$TOOL_PYTHON" "$AC_BIN/download-issue-attachments.py" \
         "$dest" "$REPO" "$issue_number" 2>>"$LOGDIR/orchestrator.log") || true
     if [ -z "$mapping" ]; then
