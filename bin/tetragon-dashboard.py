@@ -1348,16 +1348,21 @@ def _ao_experiment_child():
     from splunk_ao.experiments import run_experiment
     entry = json.load(sys.stdin)
     project = os.environ.get('SPLUNK_AO_PROJECT', 'aetherclaude')
-    answers = dict(entry['answers'])
+    answers, missed = dict(entry['answers']), []
 
     def answer(case):
         # The SDK hands over the input as text, parsed, or in its row.
         if isinstance(case, dict) and set(case) == {'input'}:
             case = case['input']
-        return answers[case if isinstance(case, str) else json.dumps(case)]
+        case = case if isinstance(case, str) else json.dumps(case)
+        if case not in answers:
+            missed.append(case)     # the SDK would log the exception as the answer
+        return answers[case]
 
     run_experiment(f"{project}-{entry['flow']}", project=project, dataset=[{'input': q} for q in answers], metrics=[],
                    function=answer)
+    if missed:
+        sys.exit(f'{len(missed)} case(s) without their answer')
 
 
 # --- Agent Observability: one paced send queue, every run checked -----------

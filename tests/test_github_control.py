@@ -142,6 +142,27 @@ class Control(unittest.TestCase):
                                            'AC_GITHUB_CONTROL': sock}, capture_output=True, text=True)
                 self.assertEqual(done.stdout.strip(), str(errors), done.stderr)
 
+    def test_the_dashboard_logs_an_evaluation(self):
+        question = json.dumps({'title': 'Größe', 'nested': {'input': 1}})
+        for sent, code in (('row["input"]', 0), ('json.loads(row["input"])', 0), ('row', 0), ('"other"', 1)):
+            with self.subTest(sent=sent), tempfile.TemporaryDirectory() as tmp:
+                package = Path(tmp, 'splunk_ao')
+                package.mkdir()
+                (package / '__init__.py').write_text('')
+                (package / 'experiments.py').write_text(f'''import json
+def run_experiment(name, project, dataset, metrics, function):
+    for row in dataset:
+        try:
+            print("LOGGED", name, function({sent}))
+        except Exception:
+            pass
+''')
+                done = subprocess.run([sys.executable, '-B', str(BIN / 'tetragon-dashboard.py'), '--ao-experiment'],
+                                      input=json.dumps({'flow': 'triage', 'answers': [[question, 'a bug']]}),
+                                      capture_output=True, text=True, env={'PATH': os.environ['PATH'], 'HOME': tmp, 'PYTHONPATH': tmp})
+                self.assertEqual(done.returncode, code, done.stderr)
+                self.assertEqual('LOGGED aetherclaude-triage a bug' in done.stdout, code == 0)
+
 
 if __name__ == '__main__':
     unittest.main()
