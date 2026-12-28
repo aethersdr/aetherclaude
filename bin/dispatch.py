@@ -1,10 +1,11 @@
 """Accept one bounded job request from the local systemd socket. Runs as root.
 
 A request is a job name, or a passkey message: "passkey-challenge",
-"passkey-register <payload>", "batch-triage <payload>" or "special-review
-<payload>", where the payload is base64url JSON from the browser. The challenge
+"passkey-register <payload>", "batch-triage <payload>", "special-review
+<payload>" or "admin-login <payload>", where the payload is base64url JSON from the browser. The challenge
 for a special review ("passkey-challenge <request>") is good only for the PR,
-commit, model and effort in that request. Signatures are checked here, against keys an
+commit, model and effort in that request, and one for the admin console's sign-in
+("passkey-challenge admin-login") only for that. Signatures are checked here, against keys an
 administrator approved on this host, so the account that sends requests can
 neither start a batch by itself nor add a key.
 
@@ -209,11 +210,11 @@ def handle(request, now):
     """Start what the request names and return the reply line."""
     job, _, payload = request.partition(' ')
     if job == 'passkey-challenge':
-        if payload:
+        if payload and payload != 'admin-login':
             review_request(payload)
         with state() as data:
             return ' '.join(['challenge', new_challenge(data['secret'], now, payload), *data['keys']])
-    if job not in ('batch-triage', 'passkey-register', 'special-review'):
+    if job not in ('batch-triage', 'passkey-register', 'special-review', 'admin-login'):
         start(unit_for(request))
         return 'queued'
     try:
@@ -221,10 +222,12 @@ def handle(request, now):
             return register(payload, now)
         msg = json.loads(decode(payload))
         review = review_request(msg['request']) if job == 'special-review' else None
-        check_passkey(msg, now, msg['request'] if review else '')
+        check_passkey(msg, now, msg['request'] if review else 'admin-login' if job == 'admin-login' else '')
     except Exception as e:
         print(f'{job} refused: {type(e).__name__}', file=sys.stderr)
         return 'refused'
+    if job == 'admin-login':
+        return 'signed-in'
     if review:
         return start_review(review, payload, now)
     if active(BATCH_UNIT):
