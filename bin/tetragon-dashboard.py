@@ -2,7 +2,8 @@
 
 # ── .env loader — required so launchd children see WEBHOOK_SECRET etc. ──
 import base64, os as _os
-_env_path = _os.path.expanduser('~/.env')
+_env_path = (_os.environ['CREDENTIALS_DIRECTORY'] + '/env' if 'CREDENTIALS_DIRECTORY' in _os.environ
+             else _os.path.expanduser('~/.env'))
 if _os.path.exists(_env_path):
     with open(_env_path) as _f:
         for _line in _f:
@@ -17,7 +18,7 @@ AI-Agent Defense-in-Depth Dashboard v4
 Unified security observability across all 7 defense rings.
 """
 
-import contextlib, json, os, sys, time, re, sqlite3, threading, argparse, subprocess, glob
+import contextlib, json, os, sys, time, re, shutil, sqlite3, threading, argparse, subprocess, glob
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 # bin/ helpers resolve from this file's real directory, however
@@ -2136,6 +2137,8 @@ def _orchestrator_alive(lock_key):
             pid = int(f.read().strip())
         os.kill(pid, 0)
         return True
+    except PermissionError:
+        return True     # alive, under another account
     except (OSError, ValueError):
         return False
 
@@ -5779,7 +5782,7 @@ def session_archiver():
                 try:
                     os.makedirs(os.path.dirname(dest), exist_ok=True)
                     sz = os.path.getsize(f)
-                    os.replace(f, dest)  # same volume -> atomic rename
+                    shutil.move(f, dest)
                     moved += 1
                     moved_bytes += sz
                 except OSError as _e:

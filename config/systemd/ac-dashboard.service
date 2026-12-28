@@ -1,18 +1,22 @@
 [Unit]
 Description=AetherClaude dashboard
 RequiresMountsFor=/srv/aetherclaude
-Requires=ac-firewall.service tinyproxy.service
-After=ac-firewall.service tinyproxy.service network.target
+Requires=ac-firewall.service tinyproxy.service ac-dashboard-files.service
+After=ac-firewall.service tinyproxy.service ac-dashboard-files.service network.target
 
 [Service]
-User=aetherclaude
-Group=aetherclaude
+User=acdash
+Group=acdash
+# For the proxy's log and the dispatcher's socket.
+SupplementaryGroups=aetherclaude
+LoadCredential=env:/home/aetherclaude/.env
+LoadCredential=app-key:/home/aetherclaude/.github-app-key.pem
+Environment=HOME=/home/aetherclaude
 WorkingDirectory=/srv/aetherclaude/repo
 Environment=AC_SHADOW=1
 Environment=PATH=/home/aetherclaude/.local/bin:/usr/local/bin:/usr/bin
 Environment=CODEGRAPH_DB=/srv/aetherclaude/graph/codegraph.db EVENTS_DB=/srv/aetherclaude/data/events.db AETHERSDR_ROOT=/srv/aetherclaude/workspace/AetherSDR
 Environment=HTTPS_PROXY=http://127.0.0.1:8888 HTTP_PROXY=http://127.0.0.1:8888 NO_PROXY=127.0.0.1,localhost,::1
-EnvironmentFile=/etc/aetherclaude/ingest.env
 ExecStart=/srv/aetherclaude/repo/.venv/bin/python3 -B /srv/aetherclaude/repo/bin/tetragon-dashboard.py --bind 127.0.0.1 --port 8080
 Restart=on-failure
 RestartSec=5
@@ -20,8 +24,30 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 PrivateDevices=yes
 ProtectSystem=strict
-ProtectHome=read-only
-ReadWritePaths=/srv/aetherclaude/data /srv/aetherclaude/state /srv/aetherclaude/logs /run/aetherclaude
+# The agent's folders, seen through ac-dashboard-files.service. The rest of its
+# home does not exist here.
+ProtectHome=tmpfs
+BindPaths=/run/ac-dashboard/data:/srv/aetherclaude/data
+BindPaths=/run/ac-dashboard/state:/srv/aetherclaude/state
+BindPaths=/run/ac-dashboard/logs:/srv/aetherclaude/logs
+BindPaths=/run/ac-dashboard/run:/run/aetherclaude
+BindPaths=/run/ac-dashboard/graph:/srv/aetherclaude/graph
+BindPaths=/run/ac-dashboard/projects:/home/aetherclaude/.claude/projects
+BindPaths=/run/ac-dashboard/projects-archive:/home/aetherclaude/.claude/projects-archive
+BindPaths=/run/ac-dashboard/splunk:/home/aetherclaude/.splunk
+BindReadOnlyPaths=/run/ac-dashboard/settings.json:/home/aetherclaude/.claude/settings.json
+BindReadOnlyPaths=/run/ac-dashboard/defenseclaw:/home/aetherclaude/.defenseclaw
+BindReadOnlyPaths=/run/ac-dashboard/workspace:/srv/aetherclaude/workspace/AetherSDR
+BindReadOnlyPaths=/srv/aetherclaude/repo/bin:/home/aetherclaude/bin
+BindReadOnlyPaths=/srv/aetherclaude/repo/skills:/home/aetherclaude/skills
+BindReadOnlyPaths=/home/aetherclaude/.local
+InaccessiblePaths=-/home/aetherclaude/.defenseclaw/.env -/home/aetherclaude/.defenseclaw/device.key
+InaccessiblePaths=-/home/aetherclaude/.defenseclaw/device.provenance.secret -/home/aetherclaude/.defenseclaw/hooks
+InaccessiblePaths=-/run/ac-github.sock
+IPAddressDeny=any
+IPAddressAllow=localhost
+CapabilityBoundingSet=
+RestrictSUIDSGID=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes

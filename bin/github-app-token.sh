@@ -21,19 +21,24 @@ if [ -z "$PY" ]; then
     echo "github-app-token: no python3 with the cryptography module" >&2
     exit 1
 fi
+# A service with its own account gets both files from systemd.
+ENV_FILE=$AC_HOME/.env KEY_FILE=$AC_HOME/.github-app-key.pem
+if [ -f "${CREDENTIALS_DIRECTORY:-}/app-key" ]; then
+    ENV_FILE=$CREDENTIALS_DIRECTORY/env KEY_FILE=$CREDENTIALS_DIRECTORY/app-key
+fi
 exec "$PY" -c "
 import json, time, sys, os, urllib.request, urllib.error
 
 
 # Read config
 env = {}
-for line in open(\"$AC_HOME/.env\"):
+for line in open(\"$ENV_FILE\"):
     if \"=\" in line and not line.startswith(\"#\"):
         k, v = line.strip().split(\"=\", 1)
         env[k] = v
 
 app_id = env.get(\"GITHUB_APP_ID\", \"\")
-pk = open(\"$AC_HOME/.github-app-key.pem\").read()
+pk = open(\"$KEY_FILE\").read()
 
 # Generate JWT
 import hashlib, base64

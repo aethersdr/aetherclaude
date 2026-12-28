@@ -20,6 +20,7 @@ import hmac
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 import socket
 import struct
@@ -284,6 +285,14 @@ def remove_passkeys():
         data.update(keys={}, pending={})
 
 
+def callers():
+    """The accounts that may send requests: the agent and the dashboard."""
+    try:
+        return {965, pwd.getpwnam('acdash').pw_uid}
+    except KeyError:
+        return {965}
+
+
 if __name__ == '__main__':
     commands = {'--approve-passkey': approve_passkey, '--remove-passkeys': remove_passkeys}
     if sys.argv[1:]:
@@ -293,7 +302,7 @@ if __name__ == '__main__':
         sys.exit()
     with socket.socket(fileno=0) as client:
         _, uid, _ = struct.unpack('3i', client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-        if uid != 965:
+        if uid not in callers():
             sys.exit(1)
         client.settimeout(3)
         key = client.makefile('rb').readline(MAX_REQUEST)
