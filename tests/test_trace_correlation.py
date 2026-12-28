@@ -87,6 +87,8 @@ def main():
         (200, 'defenseclaw', 'DEFENSE', None, 'only b'),
         (520, 'claude-transcript', 'RESPONSE', None, 'unmapped session'),
         (3000, 'defenseclaw', 'DEFENSE', None, 'no run'),
+        (451, 'passkey', 'PASSKEY', 'run-b-0002-trace', 'b approved'),
+        (452, 'mcp', 'MCP', 'run-b-0002-trace', 'before b'),
     ]
     for ago, src, ty, tr, args in rows:
         c.execute(td._EVENT_INSERT_SQL, (ts(ago), ty, 965, 'x', args, '', 1, src, tr))
@@ -99,6 +101,8 @@ def main():
     check('a row inside two runs stays untraced', got['a and b'] is None, str(got['a and b']))
     check('an unmapped transcript row stays untraced', got['unmapped session'] is None)
     check('a row outside every run stays untraced', got['no run'] is None)
+    check('the passkey approval just before a run stays on it', got['b approved'] == 'run-b-0002-trace', str(got['b approved']))
+    check('an older row does not', got['before b'] != 'run-b-0002-trace', str(got['before b']))
 
     print('scanner result retention')
     c = sqlite3.connect(td.EVENTS_DB)

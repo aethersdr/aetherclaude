@@ -1988,7 +1988,7 @@ def db_trace_backfill_once(conn):
         "               MIN(CASE WHEN starts_trace THEN timestamp END) AS true_start "
         "        FROM ( "
         "            SELECT trace_id, timestamp, "
-        "                   ( type='WEBHOOK' "
+        "                   ( type IN ('WEBHOOK','PASSKEY') "
         "                     OR (source='skill-dispatch' "
         "                         AND binary_name='skill:agent-run' "
         "                         AND args='starting') "
