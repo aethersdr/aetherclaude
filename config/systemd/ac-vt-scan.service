@@ -8,7 +8,7 @@ ConditionPathExists=/etc/aetherclaude/production-enabled
 Type=oneshot
 User=acdash
 Group=acdash
-LoadCredential=env:/home/aetherclaude/.env
+LoadCredential=env:/etc/aetherclaude/app.env
 Environment=HTTPS_PROXY=http://127.0.0.1:8888 HTTP_PROXY=http://127.0.0.1:8888 NO_PROXY=localhost,127.0.0.1,::1
 ExecStart=/usr/bin/bash /srv/aetherclaude/repo/bin/run-vt-scan.sh
 TimeoutStartSec=4h

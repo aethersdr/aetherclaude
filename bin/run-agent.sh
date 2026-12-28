@@ -11,7 +11,6 @@ if (( BASH_VERSINFO[0] < 4 )); then
 fi
 export HOME="$AC_HOME"
 export PATH="$AC_BIN:${TOOL_BASH%/*}:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-[ ! -r "$AC_HOME/.env" ] || source "$AC_HOME/.env"
 
 # Lock key — passed as argv[1] by the dashboard's /webhook handler. The
 # webhook computes "issue-N" / "pr-N" / "disc-N" / "global" from the
@@ -41,8 +40,8 @@ AETHER_TRACE_ID="$(cat "$TRACE_FILE")"
 rm -f "$TRACE_FILE"  # one-shot
 export AETHER_TRACE_ID
 # DefenseClaw's audit DB has a native trace_id column (v7 schema migration 4).
-# Setting DEFENSECLAW_RUN_ID populates it automatically, so DC's audit_sink
-# fan-out to /defenseclaw-webhook arrives already correlated.
+# Setting DEFENSECLAW_RUN_ID populates it automatically, so DC's audit
+# events arrive already correlated.
 export DEFENSECLAW_RUN_ID="$AETHER_TRACE_ID"
 
 WORKSPACE="$AC_WORKSPACE"
@@ -778,22 +777,6 @@ run_claude() {
         # Run claude in the caller's cwd. The orch chooses the right
         # working directory per case: $WORKSPACE for triage/welcome,
         # $AC_WORKTREES/issue-N for IMPLEMENT. We do not force a cd.
-        # Strip every .env-sourced variable from the agent's environment.
-        # This script sources .env at startup and the agent needs none of it:
-        # GitHub calls are brokered by the MCP server, which loads its own
-        # configuration in its own process.
-        #
-        # Derived from the file rather than hardcoded so a variable added to
-        # .env tomorrow is stripped the day it lands, with no second list to
-        # keep in sync. `env -i` was the alternative but would also drop the
-        # inherited bits Claude Code legitimately wants (TMPDIR, LANG, TERM,
-        # SSL_CERT_FILE).
-        local -a env_strip=()
-        local _envk
-        while IFS= read -r _envk; do
-            [ -n "$_envk" ] && env_strip+=( -u "$_envk" )
-        done < <(sed -nE 's/^([A-Za-z_][A-Za-z0-9_]*)=.*/\1/p' "$AC_HOME/.env" 2>/dev/null)
-
         # Claude Code's own telemetry (metrics and traces, no prompt or tool
         # content) goes to the local OpenTelemetry Collector on loopback
         # (com.aetherclaude.otelcol), which drops account identifiers and sends
@@ -816,7 +799,6 @@ run_claude() {
         # env takes its -u options before any NAME=VALUE: TRACEPARENT goes with
         # the assignments, never ahead of an option.
         env \
-            ${env_strip[@]+"${env_strip[@]}"} \
             -u GH_TOKEN -u GITHUB_TOKEN -u GH_APP_TOKEN -u GITHUB_APP_ID \
             HOME="$HOME" PATH="$PATH" \
             ${tp_env[@]+"${tp_env[@]}"} \
