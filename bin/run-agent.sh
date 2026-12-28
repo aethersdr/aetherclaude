@@ -627,6 +627,8 @@ CLAUDE_MAX_COMMAND_IDLE="${CLAUDE_MAX_COMMAND_IDLE:-660}"
 # the command; the watchdog allows a minute more.
 CLAUDE_BACKGROUND_WAIT="${CLAUDE_BACKGROUND_WAIT:-1800}"
 CLAUDE_HARD_CEILING="${CLAUDE_HARD_CEILING:-${CLAUDE_TIMEOUT:-3600}}"  # 60 min absolute
+# A stopped session still hands over what it had committed (bin/claude-run).
+CLAUDE_STOP_WAIT=60
 
 # Which shell command of this session, or of one of its subagents, is still
 # running: "background" (started, no completion notice yet), "command" (no
@@ -851,7 +853,7 @@ run_claude() {
                 if [ "$hb_elapsed" -gt "$CLAUDE_HARD_CEILING" ]; then
                     log "CEILING: Claude Code hit hard ceiling ${CLAUDE_HARD_CEILING}s (PID $claude_pid), killing"
                     kill -TERM "$claude_pid" 2>/dev/null
-                    sleep 5
+                    sleep "$CLAUDE_STOP_WAIT"
                     kill -9 "$claude_pid" 2>/dev/null
                     break
                 fi
@@ -894,7 +896,7 @@ run_claude() {
                 if [ "$idle" -gt "$max_idle" ]; then
                     log "STALE: Claude Code no tool activity for ${idle}s (PID $claude_pid, elapsed ${hb_elapsed}s), killing"
                     kill -TERM "$claude_pid" 2>/dev/null
-                    sleep 5
+                    sleep "$CLAUDE_STOP_WAIT"
                     kill -9 "$claude_pid" 2>/dev/null
                     break
                 fi

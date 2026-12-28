@@ -108,7 +108,7 @@ class ReviewModelTests(unittest.TestCase):
                 'AC_BIN=' + shlex.quote(str(ROOT / 'bin')),
                 'AC_STATE="$HOME/state"',
                 'CLAUDE_ALLOWED_TOOLS_DEFAULT=Read,Glob,Grep',
-                'CLAUDE_HARD_CEILING=60; CLAUDE_MAX_IDLE=60; CLAUDE_BACKGROUND_WAIT=60',
+                'CLAUDE_HARD_CEILING=60; CLAUDE_MAX_IDLE=60; CLAUDE_BACKGROUND_WAIT=60; CLAUDE_STOP_WAIT=5',
                 'BOT_GIT_NAME=bot; BOT_GIT_EMAIL=bot@example.com',
                 'log() { :; }',
                 'log_galileo_run() { :; }',
