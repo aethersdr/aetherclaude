@@ -27,7 +27,6 @@ REVIEWER = 'AetherClaude'
 OWN_AUTHORS = ('AetherClaude', 'aethersdr-agent')
 GRANT_SECONDS = 9 * 3600
 MAX_BODY = 60000
-TOKEN_FILE = Path('/etc/aetherclaude/reviewer-token')
 SECRET = re.compile(r'gh[pousr]_[A-Za-z0-9]{36}|ghs_[A-Za-z0-9]+_eyJ|github_pat_[A-Za-z0-9_]{80}|sk-ant-[A-Za-z0-9_-]{40}'
                     r'|-----BEGIN.*PRIVATE KEY-----|AKIA[A-Z0-9]{16}')
 
@@ -285,11 +284,8 @@ def set_token():
     who = graphql(token)('{viewer{login}}')['viewer']['login']
     if who != REVIEWER:
         sys.exit(f'That token belongs to {who}, not {REVIEWER}. Nothing was changed.')
-    tmp = TOKEN_FILE.with_name(TOKEN_FILE.name + '.new')
-    tmp.unlink(missing_ok=True)
-    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w') as f:
-        f.write(token + '\n')
-    os.replace(tmp, TOKEN_FILE)
+    subprocess.run([str(Path(__file__).resolve().parent / 'ac-secrets.sh'), 'set', 'reviewer-token'],
+                   input=token + '\n', text=True, check=True)
     print('Token stored.')
 
 

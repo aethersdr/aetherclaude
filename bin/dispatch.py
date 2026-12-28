@@ -38,7 +38,7 @@ CHALLENGE_SECONDS = 3 * 60
 PENDING_SECONDS = 15 * 60
 MAX_PENDING = 50
 MAX_REQUEST = 8192
-REVIEWER_TOKEN = Path('/etc/aetherclaude/reviewer-token')
+REVIEWER_TOKEN = Path('/etc/aetherclaude/secrets/reviewer-token.cred')
 REVIEW_MODELS = ('claude-opus-5-6', 'claude-fable-5-2')
 REVIEW_EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max')
 

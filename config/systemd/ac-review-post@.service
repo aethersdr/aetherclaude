@@ -1,12 +1,13 @@
 [Unit]
 Description=Post the approved special review of PR %i
 Requires=tinyproxy.service
-After=tinyproxy.service
+Wants=ac-secrets.service
+After=ac-secrets.service tinyproxy.service
 
 [Service]
 Type=oneshot
 User=acreview
-LoadCredential=token:/etc/aetherclaude/reviewer-token
+LoadCredential=token:/run/ac-secrets/reviewer-token
 LoadCredential=grant:/var/lib/ac-dispatch/reviews/%i.json
 StateDirectory=ac-review-post
 StateDirectoryMode=0755

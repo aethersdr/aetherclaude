@@ -1,13 +1,14 @@
 [Unit]
 Description=GitHub tools for one agent run
 Requires=tinyproxy.service
-After=tinyproxy.service
+Wants=ac-secrets.service
+After=ac-secrets.service tinyproxy.service
 CollectMode=inactive-or-failed
 
 [Service]
 User=acgithub
-LoadCredential=app-key:/etc/aetherclaude/app-key.pem
-LoadCredential=env:/etc/aetherclaude/app.env
+LoadCredential=app-key:/run/ac-secrets/app-key.pem
+LoadCredential=env:/run/ac-secrets/app.env
 StandardInput=socket
 StandardOutput=socket
 StandardError=journal
