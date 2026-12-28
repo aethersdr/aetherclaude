@@ -210,11 +210,15 @@ pullRequestReview{id}}}''', i=item['id'], m=f"Resolved at {grant['sha'][:10]}. {
         gql('''mutation($p:ID!,$h:GitObjectID!){enablePullRequestAutoMerge(input:{pullRequestId:$p,mergeMethod:SQUASH,
 expectedHeadOid:$h}){pullRequest{id}}}''', **args)
     except RuntimeError as e:
-        # GitHub refuses to arm auto-merge on a PR that has nothing left to wait for.
-        if 'clean status' not in str(e):
+        # GitHub refuses to arm auto-merge on a PR that has nothing left to wait for:
+        # "clean", or "unstable" if only checks that aren't required haven't passed.
+        optional = 'unstable status' in str(e)
+        if not optional and 'clean status' not in str(e):
             raise
         gql('''mutation($p:ID!,$h:GitObjectID!){mergePullRequest(input:{pullRequestId:$p,mergeMethod:SQUASH,
 expectedHeadOid:$h}){pullRequest{id}}}''', **args)
+        if optional:
+            return 'Approved and merged: every required check had passed, but not every optional one.'
         return 'Approved and merged: nothing was left to wait for.'
     return 'Approved and auto-merge armed.'
 
