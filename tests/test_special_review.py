@@ -104,7 +104,8 @@ class Posting(unittest.TestCase):
         self.assertEqual(self.claims, 1)
 
     def test_auto_merge_can_be_left_off(self):
-        for fail in ({}, {'enablePullRequestAutoMerge': 'Pull request is in clean status'}):
+        for fail in ({}, {'enablePullRequestAutoMerge': 'Pull request is in clean status'},
+                     {'enablePullRequestAutoMerge': 'Pull request is in unstable status'}):
             gh = GitHub()
             gh.fail.update(fail)
             self.assertEqual(self.post(gh, self.verdict(gh), grant={**GRANT, 'merge': False})[0], 'approved')
@@ -151,10 +152,13 @@ class Posting(unittest.TestCase):
         self.assertNotIn('enablePullRequestAutoMerge', gh.names())
 
     def test_a_pr_with_nothing_to_wait_for_is_merged_at_that_commit(self):
-        gh = GitHub()
-        gh.fail['enablePullRequestAutoMerge'] = 'Pull request is in clean status'
-        self.assertEqual(self.post(gh, self.verdict(gh))[0], 'approved')
-        self.assertEqual(gh.calls[-1], ('mergePullRequest', {'p': 'PR', 'h': SHA}))
+        for status, words in (('clean', 'nothing was left'), ('unstable', 'not every optional one')):
+            gh = GitHub()
+            gh.fail['enablePullRequestAutoMerge'] = f'Pull request Pull request is in {status} status'
+            state, text, _ = self.post(gh, self.verdict(gh))
+            self.assertEqual(state, 'approved')
+            self.assertIn(words, text)
+            self.assertEqual(gh.calls[-1], ('mergePullRequest', {'p': 'PR', 'h': SHA}))
         gh = GitHub()
         gh.fail['enablePullRequestAutoMerge'] = 'something else'
         self.assertEqual(self.post(gh, self.verdict(gh))[0], 'incomplete')
