@@ -286,11 +286,14 @@ def remove_passkeys():
 
 
 def callers():
-    """The accounts that may send requests: the agent and the dashboard."""
-    try:
-        return {965, pwd.getpwnam('acdash').pw_uid}
-    except KeyError:
-        return {965}
+    """The accounts that may send requests: the orchestrator's and the dashboard's."""
+    found = set()
+    for name in os.environ.get('AC_CALLERS', 'aetherclaude,acdash').split(','):
+        try:
+            found.add(pwd.getpwnam(name).pw_uid)
+        except KeyError:
+            pass
+    return found
 
 
 if __name__ == '__main__':

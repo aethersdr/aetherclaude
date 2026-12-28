@@ -69,6 +69,12 @@ class ClaudeRun(unittest.TestCase):
         self.assertEqual(served.returncode, 7)
         self.assertIn('|trace|agent|2|two\nlines é $HOME', served.stdout)
 
+    def test_no_start_in_place_where_only_the_service_may(self):
+        self.claude('touch ran')
+        self.env['AC_CLAUDE_SERVICE_ONLY'] = '1'
+        self.assertEqual(self.run_it('-p', 'x').returncode, 1)
+        self.assertFalse((self.dir / 'ran').exists())
+
     def test_only_the_run_variables_are_passed_on(self):
         self.claude('echo "[$GH_TOKEN][$UNIT]"')
         self.listen()

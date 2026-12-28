@@ -10,7 +10,8 @@ e /var/lib/ac-claude - - - 7d
 e /var/lib/ac-cache - - - 7d
 # Debug builds: requests from the agent, main's cache and results, finished results.
 d /srv/aetherclaude/checks 0755 root root -
-d /srv/aetherclaude/checks/in 0755 aetherclaude aetherclaude -
+# A colon: only for a new folder. The orchestrator's account may own it.
+d /srv/aetherclaude/checks/in 0755 :aetherclaude :aetherclaude -
 d /srv/aetherclaude/checks/main 0755 acbuild acbuild -
 d /srv/aetherclaude/checks/base 0755 acbuild acbuild -
 d /srv/aetherclaude/checks/base/shared 0755 acbuild acbuild -

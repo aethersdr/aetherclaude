@@ -6,6 +6,7 @@ import hmac
 import json
 import os
 from pathlib import Path
+import pwd
 import queue
 import re
 import subprocess
@@ -15,6 +16,17 @@ import time
 import urllib.request
 
 UID = 965
+
+
+def recorded_uids():
+    """The agent's account, and the orchestrator's once it has one."""
+    try:
+        return {UID, pwd.getpwnam('acorch').pw_uid}
+    except KeyError:
+        return {UID}
+
+
+UIDS = recorded_uids()
 COUNTER = Path('/run/ac-netlog/blocked')
 OPERATIONS = {
     'security_inode_rename': 'RENAME',
@@ -24,14 +36,14 @@ OPERATIONS = {
 }
 
 
-def event(kind, binary, detail, policy, stamp=None):
+def event(kind, binary, detail, policy, stamp=None, uid=UID):
     moment = datetime.fromisoformat(stamp.replace('Z', '+00:00')) if stamp else datetime.now(timezone.utc)
     if moment.tzinfo is None:
         raise ValueError('missing timezone')
     moment = moment.astimezone(timezone.utc).isoformat(timespec='milliseconds')
     # Keep the API's source identifiers so existing ring queries, process DB
     # isolation and trace exclusion also apply to Linux.
-    return dict(time=moment.replace('+00:00', 'Z'), type=kind, uid=UID,
+    return dict(time=moment.replace('+00:00', 'Z'), type=kind, uid=uid,
                 binary=binary, args=detail[:500], policy=policy, is_agent=True,
                 source='pf' if kind == 'BLOCK' else 'eslogger')
 
@@ -44,7 +56,7 @@ def process_event(record):
     else:
         return
     proc = data.get('process', {})
-    if proc.get('uid') != UID:
+    if proc.get('uid') not in UIDS:
         return
     # Omit command lines and parent arguments. They can contain credentials.
     if name == 'process_exec':
@@ -61,7 +73,7 @@ def process_event(record):
         else:
             value = args[0].get('int_arg') if args else None
             detail = f'child_pid={value}' if kind == 'FORK' else f'sig={value}'
-    return event(kind, proc.get('binary', ''), detail, 'tetragon', record.get('time'))
+    return event(kind, proc.get('binary', ''), detail, 'tetragon', record.get('time'), proc['uid'])
 
 
 def network_event(line):

@@ -29,7 +29,7 @@ import urllib.request
 
 SOCKET = os.environ.get('AC_GITHUB_CONTROL', '/run/ac-github-control.sock')
 TOKENS = {'token': [], 'token --git-only': ['--git-only']}
-CALLERS = ('aetherclaude', 'acdash')
+CALLERS = os.environ.get('AC_CALLERS', 'aetherclaude,acdash').split(',')
 INGEST_URL = 'http://127.0.0.1:8080/api/eval-ingest'
 MAX_TEXT = 64 * 1024 * 1024
 SECRET_NAME = re.compile('SECRET|TOKEN|KEY|BEARER|PASSW|CREDENTIAL|PRIVATE')

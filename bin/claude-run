@@ -6,7 +6,8 @@
   claude-run sign-in         print the seconds until Claude's sign-in expires, -1 if unknown
   claude-run serve           the service's side of one connection (ac-claude@.service)
 
-Without the socket, the command is started in place. Ending the client ends the
+Without the socket, the command is started in place, unless AC_CLAUDE_SERVICE_ONLY
+is set. Ending the client ends the
 service and everything Claude started in it; the client returns after that.
 
 Started in a worktree, Claude gets a repository of its own at the same path. Its
@@ -158,6 +159,8 @@ def client(argv):
     try:
         sock.connect(SOCKET)
     except FileNotFoundError:
+        if 'AC_CLAUDE_SERVICE_ONLY' in os.environ:
+            sys.exit("claude-run: Claude's service is not available")
         program = command(argv)
         os.execvp(program[0], program)
     stopped = []

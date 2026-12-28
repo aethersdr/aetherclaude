@@ -36,7 +36,7 @@ class Unit(unittest.TestCase):
                           '.local', '.splunk', 'bin', 'config', 'skills'])
 
     def test_every_view_is_mounted_and_used(self):
-        views = dict(re.findall(r'^view (\S+) .* (rw|ro)$', MOUNTS, re.M))
+        views = dict(re.findall(r'^view (\S+) \S+ (rw|ro)\b', MOUNTS, re.M))
         bound = {n: 'ro' if k else 'rw' for k, n in re.findall(r'^Bind(ReadOnly)?Paths=/run/ac-dashboard/([^:]+):', UNIT, re.M)}
         self.assertEqual(views, bound)
         self.assertIn(',nosymfollow,', MOUNTS)
@@ -48,10 +48,13 @@ class Unit(unittest.TestCase):
 class Code(unittest.TestCase):
     def test_dispatcher_callers(self):
         d = load('dispatch')
-        with mock.patch.object(d.pwd, 'getpwnam', side_effect=KeyError):
+        known = {'aetherclaude': 965, 'acorch': 952}   # acdash is not there yet
+        with mock.patch.object(d.pwd, 'getpwnam', side_effect=lambda n: SimpleNamespace(pw_uid=known[n])):
             self.assertEqual(d.callers(), {965})
-        with mock.patch.object(d.pwd, 'getpwnam', return_value=SimpleNamespace(pw_uid=950)):
-            self.assertEqual(d.callers(), {965, 950})
+            known['acdash'] = 953
+            self.assertEqual(d.callers(), {965, 953})
+            with mock.patch.dict(os.environ, {'AC_CALLERS': 'acorch,acdash'}):
+                self.assertEqual(d.callers(), {952, 953})
 
     def test_a_run_of_another_account_is_alive(self):
         dash = load('tetragon-dashboard')
