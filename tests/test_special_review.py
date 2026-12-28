@@ -313,7 +313,9 @@ class Console(unittest.TestCase):
 
     def test_the_page_offers_what_the_dispatcher_accepts(self):
         page, source = (ROOT / 'bin/admin.html').read_text(), (ROOT / 'bin/dispatch.py').read_text()
+        dialog = page[page.index('<dialog'):page.index('</dialog>')]
         for name in ('model', 'effort'):
+            self.assertIn(f'<select id="{name}">', dialog)
             options = re.findall(r'value="([^"]+)"', re.search(f'<select id="{name}">(.*?)</select>', page)[1])
             listed = re.search(rf'REVIEW_{name.upper()}S = \((.*?)\)', source)[1]
             self.assertEqual(sorted(options), sorted(re.findall(r"'([^']+)'", listed)))
