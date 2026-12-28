@@ -1,5 +1,7 @@
 [Unit]
 Description=Post the approved special review of PR %i
+Requires=tinyproxy.service
+After=tinyproxy.service
 
 [Service]
 Type=oneshot
@@ -24,4 +26,8 @@ ProtectControlGroups=yes
 RestrictSUIDSGID=yes
 RestrictNamespaces=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+# GitHub is reached through the local proxy and its allowlist, nothing else.
+Environment=HTTPS_PROXY=http://127.0.0.1:8888
+IPAddressDeny=any
+IPAddressAllow=localhost
 LockPersonality=yes

@@ -232,6 +232,7 @@ class Passkeys(unittest.TestCase):
                 with self.assertRaises(OSError):
                     ask()
         self.assertEqual(self.started, [])
+        self.assertFalse((self.dir / 'reviews/42.json').exists())
 
     def test_review_requests_are_checked(self):
         for bad in ({'pr': 0}, {'pr': '42'}, {'pr': True}, {'sha': 'main'}, {'model': 'claude-sonnet-5-6'}, {'effort': 'huge'}, {'merge': 1}, {'merge': None}):
