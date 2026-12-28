@@ -242,6 +242,20 @@ review_single_pr() { echo "$REVIEW_MODEL $REVIEW_EFFORT $SPECIAL_SHA $CLAUDE_MAX
         self.assertTrue(lines[1].startswith(f'claude-fable-5-2 high {SHA} 1800 '))
         self.assertIn('mcp__aetherclaude-github__create_pr_review', lines[1])
 
+    def test_a_mention_review_gets_the_build_report(self):
+        start = self.SCRIPT.index('            mention_sha=')
+        block = self.SCRIPT[start:self.SCRIPT.index('            log "--- PR Review (via @mention) complete', start)]
+        script = '''set -euo pipefail
+REPO=o/r MENTION_NUMBER=7 APP_TOKEN=old mention_title=T mention_author=u audit_forced_by=
+log() { echo "LOG $*"; }; otel_step() { shift; "$@"; }; get_app_token() { echo new; }
+pr_build_report() { echo "report on $2"; }
+review_single_pr() { echo "$1 $4 [$PR_BUILD_REPORT]"; }
+'''
+        for api, want in (('echo \'{"head":{"sha":"abc"}}\'', '7 new [report on abc]\n'), ('return 1', '7 old []\n')):
+            out = subprocess.run(['bash', '-c', script + 'github_api() { ' + api + '; }\n' + block],
+                                 capture_output=True, text=True, timeout=20)
+            self.assertEqual((out.returncode, out.stdout), (0, want), out.stderr)
+
     def test_automated_reviews_only_comment(self):
         server = (ROOT / 'bin/github-mcp-server.js').read_text()
         events = re.findall(r'\bevent:\s*([^,}]+)', server)

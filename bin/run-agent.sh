@@ -3532,6 +3532,12 @@ if [ -f "$MENTION_FILE" ]; then
             mention_author=$(echo "$mention_data" | jq -r '.user.login // "unknown"')
             # Explicit request — review the named PR directly, bypassing the
             # scan's already-reviewed/CI gates so re-review-on-demand works.
+            mention_sha=$(github_api GET "/repos/${REPO}/pulls/${MENTION_NUMBER}" "$APP_TOKEN" | jq -r '.head.sha // ""') || mention_sha=""
+            PR_BUILD_REPORT=""
+            if [ -n "$mention_sha" ]; then
+                PR_BUILD_REPORT=$(otel_step "debug build" pr_build_report "$MENTION_NUMBER" "$mention_sha")
+                fresh_token=$(get_app_token) && APP_TOKEN=$fresh_token   # the wait may outlive the token
+            fi
             otel_step "review pr" review_single_pr "$MENTION_NUMBER" "$mention_title" "$mention_author" "$APP_TOKEN" "$audit_forced_by" \
                 || log "ERROR: PR review (via @mention) failed for #${MENTION_NUMBER}"
             log "--- PR Review (via @mention) complete for #${MENTION_NUMBER} ---"
