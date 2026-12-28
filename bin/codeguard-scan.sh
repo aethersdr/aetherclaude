@@ -35,13 +35,7 @@ REF="${3:-}"
 source "$(dirname "${BASH_SOURCE[0]}")/ac-host.sh" || exit 1
 EVENTS_DB="${CODEGUARD_EVENTS_DB:-$AC_DATA/events.db}"
 LATEST_JSON="${CODEGUARD_LATEST_JSON:-$AC_LOGS/codeguard-latest.json}"
-# `defenseclaw-gateway scan code` runs against the real ~/.defenseclaw: since
-# 0.8.5 it requires the v8 config there and refuses an empty isolated HOME.
-CODEGUARD="$AC_HOME/.local/bin/defenseclaw-gateway"
-if [[ $OSTYPE == linux* ]]; then
-    export HOME="$AC_HOME/.connector-state"
-    CODEGUARD="$HOME/.local/bin/defenseclaw-gateway"
-fi
+CODEGUARD="${CODEGUARD_BIN:-$AC_SCANNER_VENV/bin/defenseclaw-gateway}"
 
 emit_empty() { echo '{"findings":[],"errors":[]}'; exit 0; }
 
@@ -59,7 +53,12 @@ ERRS=$(mktemp -t codeguard-errs.XXXXXX)
 CG_ERR=$(mktemp -t codeguard-stderr.XXXXXX)
 COUNTS=$(mktemp -t codeguard-counts.XXXXXX)
 echo '[]' > "$ACC"
-trap 'rm -f "$ACC" "$ERRS" "$CG_ERR" "$COUNTS"' EXIT
+# The scanner gets a home of its own: `scan code` needs a config there, and the
+# gateway's own folder holds the audit database that the gateway is writing.
+SCAN_HOME=$(mktemp -d -t codeguard-home.XXXXXX)
+trap 'rm -rf "$ACC" "$ERRS" "$CG_ERR" "$COUNTS" "$SCAN_HOME"' EXIT
+mkdir -m 700 "$SCAN_HOME/.defenseclaw"
+(umask 077; echo 'config_version: 9' > "$SCAN_HOME/.defenseclaw/config.yaml")
 
 for file in $CHANGED; do
     [ -f "$SCAN_ROOT/$file" ] || continue
@@ -68,7 +67,7 @@ for file in $CHANGED; do
         *) continue ;;
     esac
 
-    RES=$("$CODEGUARD" scan code "$SCAN_ROOT/$file" --json 2>"$CG_ERR")
+    RES=$(HOME="$SCAN_HOME" "$CODEGUARD" scan code "$SCAN_ROOT/$file" --json 2>"$CG_ERR")
     rc=$?
     if [ "$rc" -ne 0 ] || ! printf '%s' "$RES" | jq -e 'type == "object" and has("findings")' >/dev/null 2>&1; then
         msg=$( { head -c 300 "$CG_ERR"; printf '%s' "$RES" | head -c 300; } | tr '\n' ' ')

@@ -16,8 +16,8 @@ Detector (Antares-1B)  ──►  Validator  ──►  CONFIRMED / UNCONFIRMED 
 - `corpus/*.adi` — crafted inputs + `valid.adi`, a control that must stay clean
   (the "preserved valid use" check).
 - `../../bin/validate-finding.sh` — the runner: builds the localized file + the
-  driver under ASan/UBSan (runs `moc`, stubs the one null-guarded `CtyDatParser`
-  symbol to isolate the parser), runs the corpus, and emits a verdict JSON.
+  driver under ASan/UBSan (runs `moc`, adds `CtyDatParser.cpp`, which the parser
+  refers to), runs the corpus, and emits a verdict JSON.
 
 ## Run it
 ```bash
@@ -46,5 +46,5 @@ clean while the control still parses — confirming the exploit *and* the patch.
 - **Build home.** This prototype builds locally against the host's Qt. The
   production testbed build belongs in **CI/Docker** (where AetherSDR already
   builds), instrumented with `-fsanitize=address,undefined`.
-- The build list (`--file`, the `CtyDatParser` stub) is finding-specific; the
+- The build list (`--file`, `CtyDatParser.cpp`) is finding-specific; the
   runner mechanics are reusable.

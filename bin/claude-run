@@ -2,6 +2,8 @@
 """Runs Claude Code in its own service (ac-claude.socket) and returns its output.
 
   claude-run claude -p ...   run this command line, with the caller's folder, input and run variables
+  claude-run TOOL ...        the same for a tool that runs AetherSDR's code or a model's commands (TOOLS)
+  claude-run sign-in         print the seconds until Claude's sign-in expires, -1 if unknown
   claude-run serve           the service's side of one connection (ac-claude@.service)
 
 Without the socket, the command is started in place. Ending the client ends the
@@ -9,7 +11,7 @@ service and everything Claude started in it; the client returns after that.
 
 Started in a worktree, Claude gets a repository of its own at the same path. Its
 commits come back as a git bundle and the rest of its changes as a patch, and the
-client puts both into the worktree.
+client puts both into the worktree. A tool's changes are dropped.
 
 The caller sends one line of JSON. The answer is a series of frames: a type
 ('o' output, 'e' error output, 'h' last commit, 'b' bundle, 'p' patch, 'x' exit
@@ -32,6 +34,7 @@ SOCKET = os.environ.get('AC_CLAUDE_SOCKET', '/run/ac-claude.sock')
 # What Claude, its tools and its hooks get from the run. All else comes from the unit.
 VARIABLES = {'HOME', 'PATH', 'HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'GIT_TERMINAL_PROMPT', 'TRACEPARENT',
              'AETHER_TRACE_ID', 'DEFENSECLAW_RUN_ID', 'LAST_CLAUDE_SESSION_ID'}
+TOOLS = ('antares-pr.py', 'fuzz-finding.sh')
 PREFIXES = ('OTEL_', 'CLAUDE_CODE_', 'GIT_AUTHOR_', 'GIT_COMMITTER_')
 MAX_REQUEST = 16 * 1024 * 1024
 MAX_FRAME = 1024 * 1024
@@ -108,6 +111,26 @@ def take(worktree, main, work):
         git(worktree, 'update-ref', '-d', ref)
 
 
+def command(argv):
+    """The program behind a request; anything not listed here is refused."""
+    here = os.path.realpath(__file__)
+    if argv[0] == 'claude':
+        return argv
+    if argv == ['sign-in']:
+        return [sys.executable, here, 'sign-in-time']
+    if argv[0] in TOOLS:
+        return [os.path.join(os.path.dirname(here), argv[0]), *argv[1:]]
+    raise ValueError('not a known command')
+
+
+def sign_in_time():
+    try:
+        with open(os.path.expanduser('~/.claude/.credentials.json')) as f:
+            return int(json.load(f)['claudeAiOauth']['expiresAt'] / 1000 - time.time())
+    except (OSError, ValueError, KeyError, TypeError):
+        return -1
+
+
 def for_claude(env):
     return {k: v for k, v in env.items() if k in VARIABLES or k.startswith(PREFIXES)}
 
@@ -135,7 +158,8 @@ def client(argv):
     try:
         sock.connect(SOCKET)
     except FileNotFoundError:
-        os.execvp(argv[0], argv)
+        program = command(argv)
+        os.execvp(program[0], program)
     stopped = []
 
     def stop(signum, _):
@@ -172,7 +196,7 @@ def client(argv):
     except (EOFError, OSError, ValueError) as e:
         if not stopped:
             print(f"claude-run: Claude's service ended without a result ({type(e).__name__})", file=sys.stderr)
-    if 'copy' in request and code is not None:
+    if 'copy' in request and argv[0] == 'claude' and code is not None:
         try:
             take(cwd, request['copy']['main'], work)
         except (OSError, ValueError, subprocess.SubprocessError) as e:
@@ -230,8 +254,7 @@ class Service:
                 raise ValueError('no complete request')
             line += chunk
         r = json.loads(line)
-        if r['argv'][0] != 'claude':
-            raise ValueError('not a claude command')
+        r['program'] = command(r['argv'])
         return r
 
     def run(self):
@@ -239,11 +262,12 @@ class Service:
         self.show_worktrees(r['cwd'])
         if 'copy' in r:
             build(r['cwd'], r['copy'])
-            self.copy = r
+            if r['argv'][0] == 'claude':
+                self.copy = r
         given = tempfile.TemporaryFile()
         given.write(r['input'].encode(errors='surrogateescape'))
         given.seek(0)
-        self.child = subprocess.Popen(r['argv'], cwd=r['cwd'], env={**os.environ, **for_claude(r['env'])}, stdin=given,
+        self.child = subprocess.Popen(r['program'], cwd=r['cwd'], env={**os.environ, **for_claude(r['env'])}, stdin=given,
                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         pipes = {self.child.stdout.fileno(): b'o', self.child.stderr.fileno(): b'e'}
         watch = selectors.DefaultSelector()
@@ -320,7 +344,11 @@ def serve():
 if __name__ == '__main__':
     if sys.argv[1:] == ['serve']:
         serve()
-    elif sys.argv[1:2] == ['claude']:
-        sys.exit(client(sys.argv[1:]))
+    elif sys.argv[1:] == ['sign-in-time']:
+        print(sign_in_time())
     else:
-        sys.exit(__doc__)
+        try:
+            command(sys.argv[1:])
+        except (ValueError, IndexError):
+            sys.exit(__doc__)
+        sys.exit(client(sys.argv[1:]))

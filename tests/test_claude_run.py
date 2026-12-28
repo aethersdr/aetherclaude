@@ -1,5 +1,6 @@
 """Claude Code in a service of its own (bin/claude-run)."""
 import importlib.util
+import json
 from importlib.machinery import SourceFileLoader
 import os
 from pathlib import Path
@@ -106,8 +107,34 @@ class ClaudeRun(unittest.TestCase):
         self.assertEqual(out.returncode, 1)
         self.assertIn('ended without a result', out.stderr)
 
-    def test_only_claude_is_started(self):
-        self.assertNotEqual(subprocess.run([str(RUN), 'bash', '-c', 'true'], env=self.env, capture_output=True).returncode, 0)
+    def test_only_known_programs_are_started(self):
+        for argv in (['bash', '-c', 'true'], ['../bin/run-agent.sh'], ['sign-in', 'x'], ['']):
+            with self.assertRaises(ValueError):
+                claude_run.command(argv)
+            self.assertNotEqual(subprocess.run([str(RUN), *argv], env=self.env, capture_output=True).returncode, 0)
+
+    def test_sign_in_time(self):
+        def ask():
+            return int(subprocess.run([str(RUN), 'sign-in'], env=self.env, stdin=subprocess.DEVNULL, capture_output=True,
+                                      text=True, timeout=20).stdout)
+        self.assertEqual(ask(), -1)
+        creds = self.dir / '.claude/.credentials.json'
+        creds.parent.mkdir()
+        creds.write_text(json.dumps({'claudeAiOauth': {'expiresAt': (time.time() + 1000) * 1000}}))
+        self.assertAlmostEqual(ask(), 1000, delta=20)
+        self.listen()
+        self.assertAlmostEqual(ask(), 1000, delta=20)
+
+    def test_tools_run_in_the_service(self):
+        for name in claude_run.TOOLS:
+            self.assertTrue(os.access(ROOT / 'bin' / name, os.X_OK), name)
+        text = (ROOT / 'bin/run-agent.sh').read_text()
+        self.assertEqual(re.findall(r'claude-run" ([a-z-]+\.\w+)', text), ['antares-pr.py', 'fuzz-finding.sh'])
+        self.listen()
+        out = subprocess.run([str(RUN), 'antares-pr.py', '--repo', str(self.dir), '--diff', '-', '--pr', '1',
+                              '--out', str(self.dir / 'out.json')], env=self.env, input='', capture_output=True, text=True, timeout=60)
+        self.assertEqual((out.returncode, json.loads(out.stdout)['verdict']), (0, 'skipped'), out.stderr)
+        self.assertEqual(json.loads((self.dir / 'out.json').read_text())['issue'], '1')
 
     def test_every_caller_goes_through_it(self):
         for name in ('run-agent.sh', 'batch-triage.sh'):

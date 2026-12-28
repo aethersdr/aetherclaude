@@ -4,8 +4,8 @@
 // with GitHub's key, so the resulting commit shows as Verified. That holds only
 // while the request names no author or committer.
 //
-// Replaces the local `git push` step in the orchestrator. Reads the file
-// changes from the worktree (compared to main), uploads each file on its own,
+// Replaces the local `git push` step in the orchestrator. Takes what the
+// worktree's branch changes compared to main, uploads each file on its own,
 // makes one signed commit of them and then points the remote branch at it.
 // GitHub ends a request after 10 seconds, which one request with every file in
 // it exceeds once tests/tests.cmake is among them.
@@ -16,9 +16,9 @@
 // Outputs JSON: {sha: "...", verified: true} on success, {error: "..."} on failure.
 
 const https = require('https');
-const fs = require('fs');
-const path = require('path');
 const { execFileSync, execSync } = require('child_process');
+
+const agent = new https.Agent({ proxyEnv: process.env });
 
 const UPSTREAM_REPO = 'aethersdr/AetherSDR';
 const [REPO_OWNER, REPO_NAME] = UPSTREAM_REPO.split('/');
@@ -34,6 +34,7 @@ function apiCall(method, apiPath, body, token) {
             hostname: 'api.github.com',
             path: apiPath,
             method: method,
+            agent,
             headers: {
                 'Authorization': `token ${token}`,
                 'Accept': 'application/vnd.github+json',
@@ -78,7 +79,7 @@ async function retried(...args) {
 }
 
 function git(args, cwd) {
-    return execSync(`git ${args}`, { cwd, encoding: 'utf8' }).trim();
+    return execSync(`git ${args}`, { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }).trim();
 }
 
 async function main() {
@@ -121,25 +122,23 @@ async function main() {
     }
 
     const baseSha = git('rev-parse origin/main', worktree);
-    const status = git('diff --name-status origin/main', worktree);
+    // Contents come from the commit, never from the paths in the worktree: a
+    // path can be a link to a file elsewhere on this host.
+    const changes = git('diff-tree -r -z --raw --no-renames --no-abbrev origin/main HEAD', worktree).split('\0');
 
     const additions = [];
     const deletions = [];
-    for (const line of status.split('\n').filter(Boolean)) {
-        // git diff --name-status format: "M\tpath", "A\tpath", "D\tpath", "R100\told\tnew"
-        const parts = line.split('\t');
-        const code = parts[0][0];  // first char: M/A/D/R
+    for (let i = 0; i + 1 < changes.length; i += 2) {
+        // ":<old mode> <new mode> <old sha> <new sha> <status>", then the path
+        const [, mode, , sha, code] = changes[i].split(' ');
+        const file = changes[i + 1];
         if (code === 'D') {
-            deletions.push({path: parts[1]});
-        } else if (code === 'R') {
-            // rename: delete old, add new
-            deletions.push({path: parts[1]});
-            const newPath = parts[2];
-            additions.push({path: newPath, contents: fs.readFileSync(path.join(worktree, newPath)).toString('base64')});
+            deletions.push({path: file});
+        } else if (mode === '100644' || mode === '100755') {
+            const contents = execFileSync('git', ['cat-file', 'blob', sha], {cwd: worktree, maxBuffer: 256 * 1024 * 1024});
+            additions.push({path: file, mode, contents: contents.toString('base64')});
         } else {
-            // A or M (or copy C)
-            const filePath = parts[parts.length - 1];
-            additions.push({path: filePath, contents: fs.readFileSync(path.join(worktree, filePath)).toString('base64')});
+            throw new Error(`${JSON.stringify(file)} is not a regular file (mode ${mode}), so it can't be published`);
         }
     }
 
@@ -164,11 +163,8 @@ async function main() {
 
     // 4. Upload the files, then make the tree and the commit.
     const tree = deletions.map(d => ({path: d.path, mode: '100644', type: 'blob', sha: null}));
-    for (const {path: file, contents} of additions) {
+    for (const {path: file, mode, contents} of additions) {
         const blob = await retried('POST', `${api}/blobs`, {content: contents, encoding: 'base64'}, token);
-        // No shell here: the agent chose the file's name.
-        const entry = execFileSync('git', ['ls-files', '-s', '--', file], {cwd: worktree, encoding: 'utf8'});
-        const mode = entry.startsWith('100755') ? '100755' : '100644';
         tree.push({path: file, mode, type: 'blob', sha: blob.sha});
     }
     const parentTree = (await retried('GET', `${api}/commits/${parent}`, null, token)).tree.sha;

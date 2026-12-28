@@ -55,15 +55,6 @@ CXX="${CXX:-$LLVM_CXX}"
 BUILD="$(mktemp -d -t validator.XXXXXX)" || exit 3
 trap 'rm -rf "$BUILD"' EXIT
 
-# One-symbol stub for the null-guarded DXCC branch so we link JUST AdifParser
-# (CtyDatParser is a plain class; the method is never called at runtime).
-cat > "$BUILD/stubs.cpp" <<'CPP'
-#include "core/CtyDatParser.h"
-namespace AetherSDR {
-QString CtyDatParser::resolvePrimaryPrefix(const QString&) const { return {}; }
-}
-CPP
-
 # AdifParser has Q_OBJECT -> moc the header for its meta-object symbols.
 ln -s "$(cd "$REPO" && pwd)" "$BUILD/target"
 (cd "$BUILD" && "$MOC" -Itarget/src target/src/core/AdifParser.h -o moc_AdifParser.cpp) 2>"$BUILD/moc.err" \
@@ -74,7 +65,7 @@ BIN="$BUILD/validate_bin"
 
 echo "== building $FILE + driver under ASan+UBSan =="
 if ! validator_build "$(basename "$BIN")" "$CXX" "-std=c++20 -g $SAN -Itarget/src ${QT_INC[*]}" \
-      "target/$FILE" moc_AdifParser.cpp stubs.cpp "$(realpath "$HARNESS")"; then
+      "target/$FILE" moc_AdifParser.cpp target/src/core/CtyDatParser.cpp "$(realpath "$HARNESS")"; then
   echo "BUILD FAILED:"; tail -30 "$BUILD/build.err"; exit 3
 fi
 echo "  built: $BIN"

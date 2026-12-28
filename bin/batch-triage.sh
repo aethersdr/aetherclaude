@@ -118,15 +118,9 @@ render_skill() {
 }
 
 check_token_time() {
-    python3 -c "
-import json, time
-try:
-    creds = json.load(open('$HOME/.claude/.credentials.json'))
-    expires_ms = creds.get('claudeAiOauth', {}).get('expiresAt', 0)
-    print(int((expires_ms / 1000) - time.time()))
-except Exception:
-    print(-1)
-" 2>/dev/null || echo -1
+    local remaining
+    remaining=$("$AC_BIN/claude-run" sign-in </dev/null 2>/dev/null)
+    echo "${remaining:--1}"
 }
 
 run_claude() {
