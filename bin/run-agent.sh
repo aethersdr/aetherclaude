@@ -1736,6 +1736,26 @@ list_pr_files for the remainder before commenting on anything below this point]"
 # itself posts nothing.
 # =====================================================================
 SPECIAL_FAILURE=""
+REVIEW_RESULTS="${REVIEW_RESULTS:-/var/lib/ac-review-post}"
+
+# Wait for the posting service, so that its outcome is part of this run.
+special_review_result() {  # special_review_result PR ID
+    local file="$REVIEW_RESULTS/$1.json" state="" message
+    for _ in {1..330}; do
+        [ "$(jq -r '.id' "$file" 2>/dev/null || true)" = "$2" ] && { state=$(jq -r '.state' "$file"); break; }
+        sleep 1
+    done
+    [ -n "$state" ] || { SPECIAL_FAILURE="The posting service did not report a result."; return 1; }
+    message=$(jq -r '.message' "$file")
+    case "$state" in
+        approved|changes_requested)
+            log "Special review of PR #$1: $message"
+            record_action "$1" "special_review" "$state" "success" "$message" ;;
+        *)
+            SPECIAL_FAILURE="$message"; return 1 ;;
+    esac
+}
+
 special_review() {
     local token="$1" number="${LOCK_KEY#review-}" dir="$AC_STATE/reviews" request pr
     local SPECIAL_REVIEW=1 SPECIAL_SHA SPECIAL_ITEMS SPECIAL_LOG="" REVIEW_MODEL REVIEW_EFFORT PR_BUILD_REPORT
@@ -1762,6 +1782,7 @@ special_review() {
         "$AC_BIN" "post-review-${number}" 2>>"$LOGDIR/orchestrator.log" \
         || { SPECIAL_FAILURE="The posting service did not start."; return 1; }
     log "PR #${number}: verdict handed to the posting service"
+    otel_step "post review" special_review_result "$number" "$(jq -r '.id' "$request")"
 }
 
 # Tell the console why a special review ended without a verdict.
@@ -1769,7 +1790,8 @@ skill_special_review() {
     local file="$AC_STATE/reviews/${LOCK_KEY#review-}"
     rm -f "$file.failed.json"
     special_review "$1" && return 0
-    log "ERROR: special review ${LOCK_KEY} failed: ${SPECIAL_FAILURE:-Claude did not finish.}"
+    log "Special review of PR #${LOCK_KEY#review-}: ERROR: ${SPECIAL_FAILURE:-Claude did not finish.}"
+    record_action "${LOCK_KEY#review-}" "special_review" "failed" "error" "${SPECIAL_FAILURE:-Claude did not finish.}"
     jq -n --arg id "$(jq -r '.id' "$file.json" 2>/dev/null || true)" --arg m "${SPECIAL_FAILURE:-Claude did not finish.}" \
         '{id: $id, message: $m}' > "$file.failed.json" || true
 }

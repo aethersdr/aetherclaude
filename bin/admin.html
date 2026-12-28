@@ -25,7 +25,7 @@ tr:last-child td{border-bottom:0}
 #msg{min-height:1.5em;margin-bottom:8px;color:var(--ink)}
 dialog{margin:auto;max-width:520px;background:#0b1624;color:var(--ink-soft);border:1px solid var(--line-hi);border-radius:14px;padding:20px}
 dialog::backdrop{background:rgba(0,0,0,.6)}dialog h2{font-size:16px;font-weight:500;color:var(--ink);margin-bottom:10px}
-dialog p{margin-bottom:10px}.pick{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:14px 0}.acts{display:flex;gap:10px;justify-content:flex-end;margin-top:14px}
+dialog p{margin-bottom:10px}details{margin-top:18px}summary{cursor:pointer;color:var(--accent-bright)}details p{margin:8px 0}#log td:first-child{white-space:nowrap}.check{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--ink);margin-bottom:4px}.check input{width:16px;height:16px;accent-color:#3aa7ff}.pick{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:14px 0}.acts{display:flex;gap:10px;justify-content:flex-end;margin-top:14px}
 </style></head><body><div class="wrap">
 <h1>AetherClaude Admin Console</h1>
 <p class="sub">Open AetherSDR pull requests. A special review can approve a PR or request changes. Each one needs your passkey and covers only the version shown here, so start it again after new commits.</p>
@@ -35,12 +35,17 @@ dialog p{margin-bottom:10px}.pick{display:grid;grid-template-columns:1fr 1fr;gap
 </div>
 <p id="msg" role="status"></p>
 <div class="panel"><table><thead><tr><th>Pull request</th><th>Checks</th><th>Reviews</th><th>Special review</th><th></th></tr></thead><tbody id="rows"><tr><td colspan="5">Loading…</td></tr></tbody></table></div>
+<details id="audit"><summary>Audit log</summary>
+<p class="m">Sign-ins, passkey changes, reviews and everything the reviewer account did on GitHub, newest first.</p>
+<div class="panel"><table><tbody id="log"></tbody></table></div></details>
 <dialog id="ask"><h2 id="ask-t"></h2><p id="ask-d"></p>
 <div class="pick">
 <label>Model<select id="model"><option value="claude-opus-5-6">Opus 5.6</option><option value="claude-fable-5-2">Fable 5.2</option></select></label>
 <label>Effort<select id="effort"><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="xhigh">Extra high</option><option value="max">Max</option></select></label>
 </div>
-<p>If nothing is left to fix, AetherClaude approves, <b>dismisses every other change request</b>, resolves the open threads and <b>arms auto-merge</b>. A PR with nothing left to wait for merges right away. Otherwise it requests changes and lists what is open.</p>
+<p>If nothing is left to fix, AetherClaude approves, <b>dismisses every other change request</b>, and resolves the open threads. Otherwise it requests changes and lists what is open.</p>
+<label class="check"><input id="merge" type="checkbox"> Arm auto-merge after an approval</label>
+<p id="merge-d" class="m"></p>
 <div class="acts"><button id="ask-no">Cancel</button><button id="ask-yes" class="go">Start with passkey</button></div></dialog>
 </div><script>
 const $=id=>document.getElementById(id),msg=t=>{$('msg').textContent=t};
@@ -49,9 +54,13 @@ const unb64u=s=>Uint8Array.from(atob(s.replaceAll('-','+').replaceAll('_','/')),
 let prs=[],busy=false;
 function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e}
 function link(url,text){const a=el('a','',text);if(/^https:\/\/github\.com\//.test(url||''))a.href=url;a.target='_blank';a.rel='noopener';return a}
+function walk(id){const a=el('a','','Open run');a.href='/agent-walk?trace='+encodeURIComponent(id);a.target='_blank';return a}
+async function audit(){try{const r=await fetch('/api/admin/audit');if(r.status===401)return location.reload();const d=await r.json();if(!r.ok)throw new Error(d.message);
+$('log').replaceChildren(...d.audit.map(e=>{const tr=el('tr'),l=el('td');if(e.url)l.append(link(e.url,'Open review'),' ');if(e.trace_id)l.append(walk(e.trace_id));tr.append(el('td','m',new Date(e.at*1000).toLocaleString()),el('td','t',e.text),l);return tr}));
+if(!d.audit.length){const tr=el('tr');tr.append(el('td','m','Nothing recorded yet.'));$('log').append(tr)}}catch(e){msg('The audit log could not be loaded: '+e.message)}}
 async function post(path,body){const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});return {status:r.status,...await r.json()}}
 const CHECKS={SUCCESS:['good','Passed'],FAILURE:['crit','Failed'],ERROR:['crit','Failed'],PENDING:['warn','Running'],EXPECTED:['warn','Waiting'],NONE:['m','None']};
-const STATES={running:['warn','In progress'],approved:['good','Approved'],changes_requested:['warn','Changes requested'],incomplete:['crit','Approved, not armed'],stopped:['crit','Not posted'],error:['crit','Not posted'],failed:['crit','Failed']};
+const STATES={running:['warn','In progress'],approved:['good','Approved'],changes_requested:['warn','Changes requested'],incomplete:['crit','Approved, not finished'],stopped:['crit','Not posted'],error:['crit','Not posted'],failed:['crit','Failed']};
 const pick=(id,v)=>{const o=[...$(id).options].find(o=>o.value===v);return o?o.text:v};
 function row(p){
 const tr=el('tr'),pr=el('td'),ch=el('td'),rv=el('td'),sp=el('td'),ac=el('td');
@@ -62,8 +71,8 @@ else rv.append(p.decision==='APPROVED'?el('div','good','Approved'):el('div','m',
 if(p.threads)rv.append(el('div','warn',p.threads+(p.threads===1?' open thread':' open threads')));
 if(p.auto_merge)rv.append(el('div','good','Auto-merge armed'));
 const r=p.review;
-if(r){const s=STATES[r.state]||['m',r.state];sp.append(el('div',s[0],s[1]),el('div','m',pick('model',r.model)+', '+pick('effort',r.effort).toLowerCase()+' · '+r.sha.slice(0,7)));
-if(r.state!=='running')sp.append(el('div','m',r.message));if(r.url)sp.append(link(r.url,'Open review'));
+if(r){const s=STATES[r.state]||['m',r.state];sp.append(el('div',s[0],s[1]),el('div','m',pick('model',r.model)+', '+pick('effort',r.effort).toLowerCase()+(r.merge===false?', no auto-merge':'')+' · '+r.sha.slice(0,7)));
+if(r.state!=='running')sp.append(el('div','m',r.message));if(r.url)sp.append(link(r.url,'Open review'));if(r.trace_id)sp.append(el('div'));if(r.trace_id)sp.lastChild.append(walk(r.trace_id));
 if(r.sha!==p.sha&&r.state!=='running')sp.append(el('div','warn','New commits since. Ready for another review.'));}
 else sp.append(el('div','m','None yet'));
 const b=el('button','',r?'Review again':'Review');b.disabled=busy||!!p.blocked||(r&&r.state==='running')||!window.PublicKeyCredential;b.setAttribute('aria-label',b.textContent+' PR '+p.number);
@@ -74,9 +83,10 @@ const list=prs.filter(p=>!q||(p.number+' '+p.title+' '+p.author).toLowerCase().i
 if(!list.length){const td=el('td','m',prs.length?'No PR matches.':'No open PRs.');td.colSpan=5;const tr=el('tr');tr.append(td);$('rows').replaceChildren(tr);return}
 $('rows').replaceChildren(...list.map(row))}
 async function load(){try{const r=await fetch('/api/admin/prs');if(r.status===401)return location.reload();const d=await r.json();if(!r.ok)throw new Error(d.message);prs=d.prs;draw()}catch(e){msg('The list could not be loaded: '+e.message)}}
+function merge(){$('merge-d').textContent=$('merge').checked?'The PR merges once GitHub has nothing left to wait for, which can be right away.':'Someone merges the PR later, unless auto-merge is already armed on it.'}
 function ask(p){$('ask-t').textContent='Review #'+p.number;
-$('ask-d').textContent=p.title+' ('+p.sha.slice(0,7)+')';
-$('ask-yes').onclick=()=>{$('ask').close();const what={pr:p.number,sha:p.sha,model:$('model').value,effort:$('effort').value};run(()=>review(what))};$('ask').showModal()}
+$('merge').checked=true;merge();$('ask-d').textContent=p.title+' ('+p.sha.slice(0,7)+')';
+$('ask-yes').onclick=()=>{$('ask').close();const what={pr:p.number,sha:p.sha,model:$('model').value,effort:$('effort').value,merge:$('merge').checked};run(()=>review(what))};$('ask').showModal()}
 async function run(f){busy=true;draw();msg('Waiting for your passkey…');
 try{await f()}catch(e){msg(e.name==='NotAllowedError'?'The passkey request was cancelled or timed out.':e.name==='InvalidStateError'?'This device already has an approved passkey.':'It failed: '+e.message)}
 busy=false;await load()}
@@ -94,7 +104,7 @@ const k=await navigator.credentials.create({publicKey:{challenge:unb64u(c.challe
 const r=await post('/api/passkey-register',{id:b64u(k.rawId),key:b64u(k.response.getPublicKey()),client:b64u(k.response.clientDataJSON),auth:b64u(k.response.getAuthenticatorData())});
 msg(r.code?'Passkey created. Approve it on the host within 15 minutes with this code: '+r.code:r.message)}
 for(const id of ['model','effort']){try{const v=localStorage.getItem('admin-'+id);if(v&&[...$(id).options].some(o=>o.value===v))$(id).value=v}catch{}$(id).onchange=()=>{try{localStorage.setItem('admin-'+id,$(id).value)}catch{}}}
-$('out').onclick=async()=>{await post('/api/admin-logout',{});location.reload()};$('find').oninput=draw;$('refresh').onclick=()=>{msg('');load()};$('add').onclick=()=>run(addPasskey);$('ask-no').onclick=()=>$('ask').close();
+$('merge').onchange=merge;$('audit').ontoggle=()=>{if($('audit').open)audit()};$('out').onclick=async()=>{await post('/api/admin-logout',{});location.reload()};$('find').oninput=draw;$('refresh').onclick=()=>{msg('');load()};$('add').onclick=()=>run(addPasskey);$('ask-no').onclick=()=>$('ask').close();
 if(!window.PublicKeyCredential){$('add').disabled=true;msg('This browser does not support passkeys.')}
-load();setInterval(()=>{if(!busy&&!document.hidden&&!$('ask').open)load()},30000);
+load();setInterval(()=>{if(!busy&&!document.hidden&&!$('ask').open){load();if($('audit').open)audit()}},30000);
 </script></body></html>

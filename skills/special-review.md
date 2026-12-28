@@ -4,8 +4,8 @@ description: How a special review, started by a maintainer from the admin consol
 ---
 **This is a special review.** A maintainer started it and lets its outcome count:
 AetherClaude's account will approve this PR or request changes, as you decide.
-An approval dismisses every other change request and arms auto-merge, so this
-PR can merge without anyone looking at it again. Approve only what you would
+An approval dismisses every other change request and can arm auto-merge, so this
+PR may merge without anyone looking at it again. Approve only what you would
 defend.
 
 **Do not post anything yourself.** The harness posts your verdict. Work from the

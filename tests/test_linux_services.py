@@ -71,7 +71,8 @@ class Passkeys(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.dir, self.started, self.active = Path(tmp.name), [], 'inactive'
-        for target, name, value in ((dispatch, 'STATE_DIR', self.dir), (dispatch, 'start', self.started.append),
+        for target, name, value in ((dispatch, 'STATE_DIR', self.dir), (dispatch, 'AUDIT_LOG', self.dir / 'log/passkey.jsonl'),
+                                    (dispatch, 'start', self.started.append),
                                     (dispatch.subprocess, 'run', lambda *a, **k: mock.Mock(stdout=self.active + '\n'))):
             patch = mock.patch.object(target, name, value)
             patch.start()
@@ -156,7 +157,7 @@ class Passkeys(unittest.TestCase):
         self.assertEqual(self.triage(key=key), 'queued')
         self.assertEqual(self.register(key=ec.generate_private_key(ec.SECP384R1())), 'refused')
 
-    REVIEW = {'pr': 42, 'sha': 'a' * 40, 'model': 'claude-opus-5-6', 'effort': 'high'}
+    REVIEW = {'pr': 42, 'sha': 'a' * 40, 'model': 'claude-opus-5-6', 'effort': 'high', 'merge': True}
 
     def review(self, asked=None, signed=None, **kw):
         """Ask for one review with a passkey response made for another one, or the same."""
@@ -173,7 +174,7 @@ class Passkeys(unittest.TestCase):
             self.approve(self.register().split(' ')[1])
             self.assertEqual(self.review(), 'no-token')
             token.write_text('x')
-            for other in ({'pr': 43}, {'sha': 'b' * 40}, {'model': 'claude-fable-5-2'}, {'effort': 'low'}):
+            for other in ({'pr': 43}, {'sha': 'b' * 40}, {'model': 'claude-fable-5-2'}, {'effort': 'low'}, {'merge': False}):
                 self.assertEqual(self.review({**self.REVIEW, **other}, signed=self.REVIEW), 'refused')
             self.assertEqual(self.started, [])
             self.assertEqual(self.review(), 'queued')
@@ -208,8 +209,32 @@ class Passkeys(unittest.TestCase):
         self.assertEqual(login(challenge=used), 'refused')
         self.assertEqual(self.started, [])
 
+    def test_what_passkeys_did_is_recorded(self):
+        for _ in range(3):
+            self.triage()
+        self.approve(self.register().split(' ')[1])
+        self.assertEqual(self.triage(), 'queued')
+        with mock.patch.object(dispatch, 'REVIEWER_TOKEN', self.dir / 'passkeys.json'):
+            self.review()
+        self.triage(now=61, challenge='AAAA')
+        lines = [json.loads(x) for x in dispatch.AUDIT_LOG.read_text().splitlines()]
+        self.assertEqual([x['action'] for x in lines],
+                         ['refused', 'requested', 'approved', 'batch-triage', 'review', 'refused'])
+        self.assertEqual(lines[-1]['unlogged'], 2)
+        self.assertEqual((lines[4]['pr'], lines[4]['key']), (42, dispatch.encode(b'one')))
+        self.assertEqual(lines[4]['id'], json.loads((self.dir / 'reviews/42.json').read_text())['id'])
+
+    def test_nothing_starts_unrecorded(self):
+        self.approve(self.register().split(' ')[1])
+        with mock.patch.object(dispatch, 'AUDIT_LOG', self.dir / 'passkeys.json/x'), \
+             mock.patch.object(dispatch, 'REVIEWER_TOKEN', self.dir / 'passkeys.json'):
+            for ask in (self.review, self.triage):
+                with self.assertRaises(OSError):
+                    ask()
+        self.assertEqual(self.started, [])
+
     def test_review_requests_are_checked(self):
-        for bad in ({'pr': 0}, {'pr': '42'}, {'pr': True}, {'sha': 'main'}, {'model': 'claude-sonnet-5-6'}, {'effort': 'huge'}):
+        for bad in ({'pr': 0}, {'pr': '42'}, {'pr': True}, {'sha': 'main'}, {'model': 'claude-sonnet-5-6'}, {'effort': 'huge'}, {'merge': 1}, {'merge': None}):
             with self.assertRaises(ValueError):
                 dispatch.review_request(dispatch.encode(json.dumps({**self.REVIEW, **bad}).encode()))
         self.assertEqual(dispatch.unit_for('post-review-42'), 'ac-review-post@42.service')
@@ -255,7 +280,7 @@ class PasskeyRequests(unittest.TestCase):
                          (200, {'challenge': 'abc', 'ids': ['id1', 'id2']}, ['passkey-challenge']))
 
     def test_an_accepted_review_is_recorded_for_the_run(self):
-        asked = {'pr': 42, 'sha': 'a' * 40, 'model': 'claude-opus-5-6', 'effort': 'max'}
+        asked = {'pr': 42, 'sha': 'a' * 40, 'model': 'claude-opus-5-6', 'effort': 'max', 'merge': False}
         request = dispatch.encode(json.dumps(asked).encode())
         body = json.dumps({**json.loads(self.GOOD), 'request': request}).encode()
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(self.dash, 'AC_STATE', tmp), \

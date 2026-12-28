@@ -4,7 +4,7 @@ A request is a job name, or a passkey message: "passkey-challenge",
 "passkey-register <payload>", "batch-triage <payload>", "special-review
 <payload>" or "admin-login <payload>", where the payload is base64url JSON from the browser. The challenge
 for a special review ("passkey-challenge <request>") is good only for the PR,
-commit, model and effort in that request, and one for the admin console's sign-in
+commit, model, effort and auto-merge choice in that request, and one for the admin console's sign-in
 ("passkey-challenge admin-login") only for that. Signatures are checked here, against keys an
 administrator approved on this host, so the account that sends requests can
 neither start a batch by itself nor add a key.
@@ -28,6 +28,8 @@ import sys
 import time
 
 STATE_DIR = Path('/var/lib/ac-dispatch')
+AUDIT_LOG = Path('/var/log/ac-dispatch/passkey.jsonl')
+REFUSAL_SECONDS = 60
 BATCH_UNIT = 'ac-task@batch-triage.service'
 RP_ID = 'dashboard.aethersdr.com'
 ORIGIN = f'https://{RP_ID}'
@@ -89,6 +91,24 @@ def state():
         yield data
         if json.dumps(data) != before or not path.exists():
             replace(path, json.dumps(data))
+
+
+def audit(now, action, **fields):
+    """Append one line to the record of what passkeys were used for."""
+    AUDIT_LOG.parent.mkdir(mode=0o755, exist_ok=True)
+    with open(AUDIT_LOG, 'a') as f:
+        os.fchmod(f.fileno(), 0o644)
+        f.write(json.dumps({'at': now, 'action': action, **fields}) + '\n')
+
+
+def audit_refusal(now, job):
+    """Anyone can cause refusals, so at most one line a minute, with a count."""
+    with state() as data:
+        last, count = data.get('refusals', [-REFUSAL_SECONDS, 0])
+        due = now - last >= REFUSAL_SECONDS
+        data['refusals'] = [now, 0] if due else [last, count + 1]
+    if due:
+        audit(now, 'refused', job=job, **({'unlogged': count} if count else {}))
 
 
 def challenge_mac(secret, head, purpose):
@@ -173,13 +193,13 @@ def check_passkey(msg, now, purpose=''):
 
 
 def review_request(text):
-    """The PR, commit, model and effort of a special review."""
+    """The PR, commit, model, effort and auto-merge choice of a special review."""
     r = json.loads(decode(text))
     if (not isinstance(r, dict) or type(r.get('pr')) is not int or not 0 < r['pr'] < 10**9
             or not re.fullmatch(r'[0-9a-f]{40}', str(r.get('sha')))
-            or r.get('model') not in REVIEW_MODELS or r.get('effort') not in REVIEW_EFFORTS):
+            or type(r.get('merge')) is not bool or r.get('model') not in REVIEW_MODELS or r.get('effort') not in REVIEW_EFFORTS):
         raise ValueError('invalid review request')
-    return {k: r[k] for k in ('pr', 'sha', 'model', 'effort')}
+    return {k: r[k] for k in ('pr', 'sha', 'model', 'effort', 'merge')}
 
 
 def active(unit):
@@ -187,7 +207,7 @@ def active(unit):
                           text=True, check=True, timeout=8).stdout.strip() not in ('inactive', 'failed')
 
 
-def start_review(review, payload, now):
+def start_review(review, payload, key, now):
     """Record what was approved, for the service that posts the review, and start the run."""
     unit = f"ac-run@review-{review['pr']}.service"
     if not REVIEWER_TOKEN.is_file():
@@ -198,6 +218,7 @@ def start_review(review, payload, now):
     folder.mkdir(mode=0o700, exist_ok=True)
     grant = {**review, 'id': hashlib.sha256(payload.encode()).hexdigest()[:16], 'at': now}
     replace(folder / f"{review['pr']}.json", json.dumps(grant))
+    audit(now, 'review', key=key, **{k: v for k, v in grant.items() if k != 'at'})
     start(unit)
     return 'queued'
 
@@ -219,19 +240,26 @@ def handle(request, now):
         return 'queued'
     try:
         if job == 'passkey-register':
-            return register(payload, now)
+            reply = register(payload, now)
+            if reply != 'full':
+                audit(now, 'requested', key=json.loads(decode(payload))['id'][:8])
+            return reply
         msg = json.loads(decode(payload))
         review = review_request(msg['request']) if job == 'special-review' else None
         check_passkey(msg, now, msg['request'] if review else 'admin-login' if job == 'admin-login' else '')
     except Exception as e:
         print(f'{job} refused: {type(e).__name__}', file=sys.stderr)
+        audit_refusal(now, job)
         return 'refused'
+    key = msg['id'][:8]
     if job == 'admin-login':
+        audit(now, 'sign-in', key=key)
         return 'signed-in'
     if review:
-        return start_review(review, payload, now)
+        return start_review(review, payload, key, now)
     if active(BATCH_UNIT):
         return 'running'
+    audit(now, 'batch-triage', key=key)
     start(BATCH_UNIT)
     return 'queued'
 
@@ -244,12 +272,14 @@ def approve_passkey():
             sys.exit('No passkey with that code is waiting. Nothing was changed.')
         del data['pending'][code]
         data['keys'][key['id']] = key['key']
+        audit(int(time.time()), 'approved', key=key['id'][:8], by=os.environ.get('SUDO_USER', 'root'))
         print(f"Passkey approved. {len(data['keys'])} in total.")
 
 
 def remove_passkeys():
     with state() as data:
         print(f"Removed {len(data['keys'])} passkey(s).")
+        audit(int(time.time()), 'removed', count=len(data['keys']), by=os.environ.get('SUDO_USER', 'root'))
         data.update(keys={}, pending={})
 
 
