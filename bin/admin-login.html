@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sign in - AetherClaude Admin Console</title>
+<style>
+:root{--bg:#060b13;--bg-2:#0e1a2a;--ink:#eaf2fb;--ink-soft:#c4d4e8;--line-hi:rgba(120,190,230,.28);--accent:#3aa7ff;--accent-bright:#5de3ff;--sans:-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,Roboto,sans-serif}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--ink-soft);font:14px/1.5 var(--sans);padding:18vh 16px 0}
+main{max-width:380px;margin:0 auto}
+h1{font-size:20px;font-weight:400;color:var(--accent-bright);margin-bottom:8px}
+.acts{display:flex;flex-wrap:wrap;gap:10px;margin:18px 0}
+button{font:inherit;cursor:pointer;background:var(--bg-2);color:var(--ink);border:1px solid var(--line-hi);border-radius:8px;padding:8px 14px}
+button:hover:not(:disabled){border-color:var(--accent)}button:disabled{opacity:.45;cursor:default}
+button.go{background:#1668a8;border-color:#1668a8;color:#fff}
+:focus-visible{outline:2px solid var(--accent-bright);outline-offset:2px}
+#msg{min-height:1.5em;color:var(--ink)}
+</style></head><body><main>
+<h1>AetherClaude Admin Console</h1>
+<p>Sign in with an approved passkey to continue.</p>
+<div class="acts"><button id="in" class="go">Sign in with passkey</button><button id="add">Add a passkey</button></div>
+<p id="msg" role="status"></p>
+</main><script>
+const $=id=>document.getElementById(id),msg=t=>{$('msg').textContent=t};
+const b64u=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replaceAll('+','-').replaceAll('/','_').replaceAll('=','');
+const unb64u=s=>Uint8Array.from(atob(s.replaceAll('-','+').replaceAll('_','/')),c=>c.charCodeAt(0));
+async function post(path,body){const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});return {status:r.status,...await r.json()}}
+async function run(f){$('in').disabled=$('add').disabled=true;msg('Waiting for your passkey…');
+try{await f()}catch(e){msg(e.name==='NotAllowedError'?'The passkey request was cancelled or timed out.':e.name==='InvalidStateError'?'This device already has an approved passkey.':'It failed: '+e.message)}
+$('in').disabled=$('add').disabled=false}
+async function signIn(){
+const c=await post('/api/admin-challenge',{});if(!c.challenge)return msg(c.message);
+if(!c.ids.length)return msg('No passkey has been approved yet. Add one first.');
+const k=await navigator.credentials.get({publicKey:{challenge:unb64u(c.challenge),rpId:location.hostname,userVerification:'required',timeout:120000,allowCredentials:c.ids.map(id=>({type:'public-key',id:unb64u(id)}))}});
+const r=await post('/api/admin-login',{id:b64u(k.rawId),signature:b64u(k.response.signature),client:b64u(k.response.clientDataJSON),auth:b64u(k.response.authenticatorData)});
+msg(r.message);if(r.status===200)location.reload()}
+async function addPasskey(){
+const c=await post('/api/passkey-challenge',{});if(!c.challenge)return msg(c.message);
+const k=await navigator.credentials.create({publicKey:{challenge:unb64u(c.challenge),rp:{id:location.hostname,name:'AetherClaude dashboard'},user:{id:crypto.getRandomValues(new Uint8Array(16)),name:'operator',displayName:'AetherClaude operator'},pubKeyCredParams:[{type:'public-key',alg:-7},{type:'public-key',alg:-257}],authenticatorSelection:{residentKey:'preferred',userVerification:'required'},excludeCredentials:c.ids.map(id=>({type:'public-key',id:unb64u(id)})),timeout:120000}});
+const r=await post('/api/passkey-register',{id:b64u(k.rawId),key:b64u(k.response.getPublicKey()),client:b64u(k.response.clientDataJSON),auth:b64u(k.response.getAuthenticatorData())});
+msg(r.code?'Passkey created. Approve it on the host within 15 minutes with this code: '+r.code:r.message)}
+$('in').onclick=()=>run(signIn);$('add').onclick=()=>run(addPasskey);
+if(!window.PublicKeyCredential){$('in').disabled=$('add').disabled=true;msg('This browser does not support passkeys.')}
+</script></body></html>

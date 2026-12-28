@@ -4452,9 +4452,43 @@ def deploy_watch():
         time.sleep(DEPLOY_CHECK_SECS)
 
 # ── Admin console (/admin) ──────────────────────────────────────────────
-# Lists the open PRs and starts special reviews. Reading is open, like the
-# rest of the dashboard: everything shown is public on GitHub. Starting a
-# review takes a passkey, checked by the dispatcher.
+# Lists the open PRs and starts special reviews. All of it needs a passkey
+# sign-in, checked by the dispatcher; each review then takes the passkey again.
+# Sign-ins are kept in memory only, so a dashboard restart ends them.
+ADMIN_COOKIE = '__Host-ac_admin'
+ADMIN_SESSION_SECONDS = 12 * 3600
+ADMIN_ONLY = ('/api/review-challenge', '/api/special-review')
+_admin_sessions = {}
+_admin_sessions_lock = threading.Lock()
+
+
+def admin_sign_in(now=None):
+    """Start a session and return the Set-Cookie value for it."""
+    import secrets
+    now, token = now or time.time(), secrets.token_urlsafe(32)
+    with _admin_sessions_lock:
+        for t in [t for t, end in _admin_sessions.items() if end <= now]:
+            del _admin_sessions[t]
+        _admin_sessions[token] = now + ADMIN_SESSION_SECONDS
+    return f'{ADMIN_COOKIE}={token}; Path=/; Max-Age={ADMIN_SESSION_SECONDS}; Secure; HttpOnly; SameSite=Strict'
+
+
+def _admin_token(cookies):
+    found = re.search(rf'(?:^|;\s*){ADMIN_COOKIE}=([A-Za-z0-9_-]{{43}})(?:;|$)', cookies or '')
+    return found[1] if found else ''
+
+
+def admin_signed_in(cookies, now=None):
+    with _admin_sessions_lock:
+        return _admin_sessions.get(_admin_token(cookies), 0) > (now or time.time())
+
+
+def admin_sign_out(cookies):
+    with _admin_sessions_lock:
+        _admin_sessions.pop(_admin_token(cookies), None)
+    return f'{ADMIN_COOKIE}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict'
+
+
 ADMIN_QUERY = '''query($c:String){repository(owner:"aethersdr",name:"AetherSDR"){pullRequests(states:OPEN,first:50,after:$c,
 orderBy:{field:CREATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} nodes{number title url isDraft headRefOid updatedAt
 mergeable reviewDecision author{login} autoMergeRequest{enabledAt} commits(last:1){nodes{commit{statusCheckRollup{state}}}}
@@ -4567,6 +4601,7 @@ PASSKEY_REPLIES = {
     'running': (409, 'A batch triage is already running.'),
     'refused': (403, 'The host did not accept this passkey. It may not be approved yet.'),
     'full': (429, 'Too many passkeys are waiting for approval. Try again in 15 minutes.'),
+    'signed-in': (200, 'Signed in.'),
     'no-token': (503, "The reviewer account's token is not stored on the host yet."),
 }
 REVIEW_REPLIES = {'queued': (202, 'Review started.'), 'running': (409, 'A review of this PR is already running.')}
@@ -4574,6 +4609,8 @@ PASSKEY_REQUESTS = {
     '/api/passkey-challenge': ('passkey-challenge', ()),
     '/api/passkey-register': ('passkey-register', ('id', 'key', 'client', 'auth')),
     '/api/batch-triage': ('batch-triage', ('id', 'signature', 'client', 'auth')),
+    '/api/admin-challenge': ('passkey-challenge', ()),
+    '/api/admin-login': ('admin-login', ('id', 'signature', 'client', 'auth')),
     '/api/review-challenge': ('passkey-challenge', ('request',)),
     '/api/special-review': ('special-review', ('id', 'signature', 'client', 'auth', 'request')),
 }
@@ -4599,6 +4636,8 @@ def passkey_request(path, body):
         payload = base64.urlsafe_b64encode(json.dumps(msg).encode()).rstrip(b'=').decode()
         if path == '/api/review-challenge':
             payload = msg['request']
+        if path == '/api/admin-challenge':
+            job = 'passkey-challenge admin-login'
         word, *rest = send(f'{job} {payload}' if fields else job).split(' ')
         if word == 'challenge' and rest:
             return 200, {'challenge': rest[0], 'ids': rest[1:]}
@@ -12372,12 +12411,16 @@ class H(BaseHTTPRequestHandler):
             # (the per-trace deep-links already resolve via GALILEO_CONSOLE).
             self._send_body(HTML.replace('https://app.galileo.ai/', GALILEO_CONSOLE + '/').encode(), 'text/html')
         elif self.path == '/admin' or self.path.startswith('/admin?'):
-            page = open(os.path.join(os.path.dirname(os.path.realpath(__file__)), 'admin.html'), 'rb').read()
+            name = 'admin.html' if admin_signed_in(self.headers.get('Cookie')) else 'admin-login.html'
+            page = open(os.path.join(os.path.dirname(os.path.realpath(__file__)), name), 'rb').read()
             self._send_body(page, 'text/html', extra_headers=(
-                ('Cache-Control', 'no-cache'), ('Content-Security-Policy', "frame-ancestors 'none'")))
+                ('Cache-Control', 'no-store'), ('Content-Security-Policy', "frame-ancestors 'none'")))
         elif self.path == '/api/admin/prs':
             try:
-                status, reply = 200, admin_prs()
+                if admin_signed_in(self.headers.get('Cookie')):
+                    status, reply = 200, admin_prs()
+                else:
+                    status, reply = 401, {'message': 'Sign in with your passkey.'}
             except Exception as _e:
                 _log_exc('admin.prs', _e)
                 status, reply = 502, {'message': 'GitHub did not answer. Try again shortly.'}
@@ -14538,20 +14581,27 @@ a{{color:#0a6aba}}
                 self._send_json({'issues':[],'total':0,'error':str(ex)})
         else:self.send_response(404);self.end_headers()
     def do_POST(self):
-        if self.path in PASSKEY_REQUESTS:
-            length = self.headers.get('Content-Length', '')
-            if not (self.headers.get('Content-Type') or '').startswith('application/json'):
+        if self.path == '/api/admin-logout':
+            self._send_body(b'{}', 'application/json', extra_headers=(
+                ('Set-Cookie', admin_sign_out(self.headers.get('Cookie'))),))
+        elif self.path in PASSKEY_REQUESTS:
+            length, headers = self.headers.get('Content-Length', ''), ()
+            if self.path in ADMIN_ONLY and not admin_signed_in(self.headers.get('Cookie')):
+                status, reply = 401, {'message': 'Sign in with your passkey.'}
+            elif not (self.headers.get('Content-Type') or '').startswith('application/json'):
                 status, reply = 415, {'message': 'Send JSON.'}
             elif not re.fullmatch(r'[0-9]{1,4}', length) or int(length) > 5000:
                 status, reply = 413, {'message': 'Request too large.'}
             else:
                 status, reply = passkey_request(self.path, self.rfile.read(int(length)))
+            if status == 200 and self.path == '/api/admin-login':
+                headers = (('Set-Cookie', admin_sign_in()), ('Cache-Control', 'no-store'))
             if status == 202 and self.path == '/api/batch-triage':
                 with lock:
                     append_event({'time': now_utc_iso(), 'type': 'WEBHOOK', 'uid': 0, 'binary': 'trigger',
                                   'args': 'Batch triage started from the dashboard', 'policy': '',
                                   'is_agent': True, 'source': 'webhook'})
-            self._send_body(json.dumps(reply).encode(), 'application/json', status)
+            self._send_body(json.dumps(reply).encode(), 'application/json', status, headers)
         elif self.path == '/api/ingest':
             # Accept events from PI and PIII
             import hmac, hashlib

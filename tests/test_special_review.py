@@ -260,6 +260,49 @@ class Console(unittest.TestCase):
             Path(tmp, 'results/7.json').write_text(json.dumps({**result, 'id': 'g1'}))
             self.assertEqual(state(), 'approved')
 
+    def test_everything_needs_a_signed_in_session(self):
+        import http.client
+        import threading
+        dash = self.dash
+        handler = next(c for c in vars(dash).values() if isinstance(c, type) and 'do_POST' in vars(c))
+        server = dash._DashboardServer(('127.0.0.1', 0), handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        requests, result = [], [403]
+
+        def passkey(path, body):
+            requests.append(path)
+            return result[0], {'message': ''}
+
+        def call(method, path, cookie=''):
+            c = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=10)
+            c.request(method, path, '{}' if method == 'POST' else None,
+                      {'Content-Type': 'application/json', 'Cookie': cookie})
+            r = c.getresponse()
+            return r.status, r.read().decode(), r.headers.get('Set-Cookie')
+
+        with mock.patch.object(dash, 'passkey_request', passkey), mock.patch.object(dash, 'admin_prs', lambda: {'prs': []}):
+            for cookie in ('', '__Host-ac_admin=', '__Host-ac_admin=' + 'a' * 43):
+                self.assertEqual(call('GET', '/api/admin/prs', cookie)[0], 401)
+                self.assertNotIn('id="rows"', call('GET', '/admin', cookie)[1])
+                for path in ('/api/review-challenge', '/api/special-review'):
+                    self.assertEqual(call('POST', path, cookie)[0], 401)
+            self.assertEqual(requests, [])
+            self.assertIsNone(call('POST', '/api/admin-login')[2])
+            result[0] = 200
+            self.assertIsNone(call('POST', '/api/admin-challenge')[2])
+            _, _, cookie = call('POST', '/api/admin-login')
+            for flag in ('Secure', 'HttpOnly', 'SameSite=Strict'):
+                self.assertIn(flag, cookie)
+            cookie = 'x=1; ' + cookie.split(';')[0]
+            self.assertEqual(call('GET', '/api/admin/prs', cookie)[0], 200)
+            self.assertIn('id="rows"', call('GET', '/admin', cookie)[1])
+            self.assertEqual(call('POST', '/api/review-challenge', cookie)[0], 200)
+            self.assertFalse(dash.admin_signed_in(cookie, time.time() + dash.ADMIN_SESSION_SECONDS + 1))
+            call('POST', '/api/admin-logout', cookie)
+            self.assertEqual(call('GET', '/api/admin/prs', cookie)[0], 401)
+
     def test_the_page_offers_what_the_dispatcher_accepts(self):
         page, source = (ROOT / 'bin/admin.html').read_text(), (ROOT / 'bin/dispatch.py').read_text()
         for name in ('model', 'effort'):

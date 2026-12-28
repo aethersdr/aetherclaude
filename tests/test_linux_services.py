@@ -194,6 +194,20 @@ class Passkeys(unittest.TestCase):
         self.assertEqual(self.triage(challenge=challenge), 'refused')
         self.assertEqual(self.started, [])
 
+    def test_admin_sign_in_needs_its_own_challenge(self):
+        def login(**kw):
+            return dispatch.handle('admin-login ' + self.message('webauthn.get', **kw), 0)
+        def challenge():
+            return dispatch.handle('passkey-challenge admin-login', 0).split(' ')[1]
+        self.assertEqual(login(challenge=challenge()), 'refused')
+        self.approve(self.register().split(' ')[1])
+        self.assertEqual(login(), 'refused')
+        self.assertEqual(self.triage(challenge=challenge()), 'refused')
+        used = challenge()
+        self.assertEqual(login(challenge=used), 'signed-in')
+        self.assertEqual(login(challenge=used), 'refused')
+        self.assertEqual(self.started, [])
+
     def test_review_requests_are_checked(self):
         for bad in ({'pr': 0}, {'pr': '42'}, {'pr': True}, {'sha': 'main'}, {'model': 'other'}, {'effort': 'huge'}):
             with self.assertRaises(ValueError):

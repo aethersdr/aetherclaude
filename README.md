@@ -203,7 +203,8 @@ its dialog, then approve the code it shows on the host with
 `sudo python3 -I /usr/local/lib/aetherclaude/dispatch.py --approve-passkey`.
 `--remove-passkeys` removes them all.
 
-The admin console at `/admin` lists AetherSDR's open PRs and starts special
+The admin console at `/admin` opens only after signing in with an approved
+passkey; a sign-in lasts 12 hours, or until the dashboard restarts. It lists AetherSDR's open PRs and starts special
 reviews with the same passkeys. A special review ends in an approval or a change
 request, posted by the `AetherClaude` account; see `bin/post_review.py`. An
 approval also dismisses every other change request, resolves open threads and
