@@ -25,7 +25,7 @@ def load(name):
 
 pr_review = load('post_review')
 SHA = 'a' * 40
-GRANT = {'id': 'g1', 'pr': 7, 'sha': SHA, 'model': 'claude-opus-5-6', 'effort': 'high', 'at': 1000}
+GRANT = {'id': 'g1', 'pr': 7, 'sha': SHA, 'model': 'claude-opus-5-6', 'effort': 'high', 'at': 1000, 'by': 'JensenPat'}
 
 
 def message(decision='approve', blockers=(), items=()):
@@ -113,7 +113,7 @@ class Posting(unittest.TestCase):
             gh.reviews['R_new'], gh.latest['K5PTB'] = 'K5PTB', 'CHANGES_REQUESTED'
         cases = [
             (dict(headRefOid='b' * 40), {}, None), (dict(state='MERGED'), {}, None), (dict(isDraft=True), {}, None),
-            (dict(baseRefName='x'), {}, None), (dict(author={'login': 'aethersdr-agent'}), {}, None),
+            (dict(baseRefName='x'), {}, None), (dict(author={'login': 'ten9876'}), {}, None), (dict(author={'login': 'aethersdr-agent'}), {}, None),
             ({}, {'id': 'g0'}, None), ({}, {'sha': 'b' * 40}, None), ({}, {'pr': 8}, None), ({}, {}, late),
             ({}, {'body': 'ghp_' + 'a' * 36}, None),
         ]
@@ -281,16 +281,20 @@ class Console(unittest.TestCase):
 
         def passkey(path, body):
             requests.append(path)
-            return result[0], {'message': ''}
+            return result[0], {'message': '', 'login': 'NF0T'}
 
-        def call(method, path, cookie=''):
+        def ask(number):
+            return json.dumps({'request': dash.base64.urlsafe_b64encode(json.dumps({'pr': number}).encode()).decode().rstrip('=')})
+
+        def call(method, path, cookie='', body='{}'):
             c = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=10)
-            c.request(method, path, '{}' if method == 'POST' else None,
+            c.request(method, path, body if method == 'POST' else None,
                       {'Content-Type': 'application/json', 'Cookie': cookie})
             r = c.getresponse()
             return r.status, r.read().decode(), r.headers.get('Set-Cookie')
 
-        with mock.patch.object(dash, 'passkey_request', passkey), mock.patch.object(dash, 'admin_prs', lambda: {'prs': []}):
+        with mock.patch.object(dash, 'passkey_request', passkey), \
+             mock.patch.object(dash, '_admin_fetch_prs', lambda: [{'number': 1, 'author': 'nf0t'}, {'number': 2, 'author': 'x'}]):
             for cookie in ('', '__Host-ac_admin=', '__Host-ac_admin=' + 'a' * 43):
                 self.assertEqual(call('GET', '/api/admin/prs', cookie)[0], 401)
                 self.assertNotIn('id="rows"', call('GET', '/admin', cookie)[1])
@@ -304,9 +308,16 @@ class Console(unittest.TestCase):
             for flag in ('Secure', 'HttpOnly', 'SameSite=Strict'):
                 self.assertIn(flag, cookie)
             cookie = 'x=1; ' + cookie.split(';')[0]
-            self.assertEqual(call('GET', '/api/admin/prs', cookie)[0], 200)
+            status, listed, _ = call('GET', '/api/admin/prs', cookie)
+            self.assertEqual((status, [p['number'] for p in json.loads(listed)['prs']]), (200, [1]))
             self.assertIn('id="rows"', call('GET', '/admin', cookie)[1])
-            self.assertEqual(call('POST', '/api/review-challenge', cookie)[0], 200)
+            requests.clear()
+            for path in ('/api/review-challenge', '/api/special-review'):
+                for body in (ask(2), ask(3), '{}', '[]', 'x'):
+                    self.assertEqual(call('POST', path, cookie, body)[0], 403)
+                self.assertEqual(requests, [])
+                self.assertEqual(call('POST', path, cookie, ask(1))[0], 200)
+                requests.clear()
             self.assertFalse(dash.admin_signed_in(cookie, time.time() + dash.ADMIN_SESSION_SECONDS + 1))
             call('POST', '/api/admin-logout', cookie)
             self.assertEqual(call('GET', '/api/admin/prs', cookie)[0], 401)
