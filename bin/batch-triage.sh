@@ -139,7 +139,7 @@ run_claude() {
     local pid
     env -u GH_TOKEN -u GITHUB_TOKEN -u GH_APP_TOKEN -u GITHUB_APP_ID \
         HOME="$HOME" PATH="$PATH" \
-        claude -p "$prompt" \
+        "$AC_BIN/claude-run" claude -p "$prompt" \
             --model claude-opus-5-6 \
             --effort low \
             --setting-sources user \

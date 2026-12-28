@@ -265,7 +265,7 @@ printf '%s\0' tests/test_*.py | xargs -0 -P 4 -I{} bash -c 'one "$1"' "$2" {}'''
     def wait_for_gap(self):
         end = time.monotonic() + IDLE_WAIT
         while time.monotonic() < end:
-            if not run('systemctl', 'list-units', 'ac-run@*', '--state=active,activating,deactivating',
+            if not run('systemctl', 'list-units', 'ac-run@*', 'ac-claude@*', '--state=active,activating,deactivating',
                        '--no-legend', '--plain').stdout.strip():
                 return
             time.sleep(2)

@@ -1,0 +1,14 @@
+[Unit]
+Description=Claude Code for the orchestrator and the scheduled jobs
+
+[Socket]
+ListenStream=/run/ac-claude.sock
+SocketUser=root
+SocketGroup=aetherclaude
+SocketMode=0660
+Accept=yes
+MaxConnections=32
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target
