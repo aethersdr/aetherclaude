@@ -1330,6 +1330,36 @@ def _ao_forward_child():
     print(json.dumps({'url': url}), flush=True)
 
 
+def ao_log_experiment(entry):
+    """Log one flow's evaluation in Agent Observability, from a child process like a run."""
+    if not os.environ.get('SPLUNK_AO_O11Y_TOKEN'):
+        return
+    try:
+        r = subprocess.run([sys.executable, os.path.abspath(__file__), '--ao-experiment'], input=json.dumps(entry),
+                           capture_output=True, text=True, timeout=600)
+        if r.returncode:
+            print(f"ao experiment {entry.get('flow')}: " + r.stderr.strip()[-600:], file=sys.stderr)
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f"ao experiment {entry.get('flow')}: {type(e).__name__}", file=sys.stderr)
+
+
+def _ao_experiment_child():
+    """--ao-experiment: the answers are already there, so each case just returns its own."""
+    from splunk_ao.experiments import run_experiment
+    entry = json.load(sys.stdin)
+    project = os.environ.get('SPLUNK_AO_PROJECT', 'aetherclaude')
+    answers = dict(entry['answers'])
+
+    def answer(case):
+        # The SDK hands over the input as text, parsed, or in its row.
+        if isinstance(case, dict) and set(case) == {'input'}:
+            case = case['input']
+        return answers[case if isinstance(case, str) else json.dumps(case)]
+
+    run_experiment(f"{project}-{entry['flow']}", project=project, dataset=[{'input': q} for q in answers], metrics=[],
+                   function=answer)
+
+
 # --- Agent Observability: one paced send queue, every run checked -----------
 # Splunk limits "AI spans" org-wide: about 4-5 a minute on average, and a
 # second run sent within a minute or two of another loses most of its text
@@ -14811,6 +14841,8 @@ a{{color:#0a6aba}}
                      entry.get('status', 'ok'), kind, galileo_url, scores_json, entry.get('jsonl_path') or None))
                 row_id = cur.lastrowid
                 conn.commit(); conn.close()
+                if kind == 'experiment' and entry.get('answers'):
+                    threading.Thread(target=ao_log_experiment, args=(entry,), daemon=True).start()
                 if kind == 'run':
                     # Sent to Agent Observability off the request path, by the
                     # paced send queue (ao_resend_worker), which links the
@@ -15319,9 +15351,12 @@ for _m in ('GET', 'POST'):
 
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--port',type=int,default=8080);p.add_argument('--bind',default='127.0.0.1' if LINUX else '0.0.0.0');p.add_argument('--log',default=f'{AC_LOGS}/tetragon.log');p.add_argument('--ao-forward',action='store_true',help='forward one agent run (JSON on stdin) to Agent Observability and exit');p.add_argument('--ao-requeue',metavar='SINCE',help='queue every agent run recorded since SINCE (UTC ISO time) to be checked in Agent Observability and sent again if blank or partial, then exit');p.add_argument('--ao-requeue-whole',action='store_true',help='with --ao-requeue: send every run again, whole or not');a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--port',type=int,default=8080);p.add_argument('--bind',default='127.0.0.1' if LINUX else '0.0.0.0');p.add_argument('--log',default=f'{AC_LOGS}/tetragon.log');p.add_argument('--ao-forward',action='store_true',help='forward one agent run (JSON on stdin) to Agent Observability and exit');p.add_argument('--ao-experiment',action='store_true',help='log one evaluation (JSON on stdin) in Agent Observability and exit');p.add_argument('--ao-requeue',metavar='SINCE',help='queue every agent run recorded since SINCE (UTC ISO time) to be checked in Agent Observability and sent again if blank or partial, then exit');p.add_argument('--ao-requeue-whole',action='store_true',help='with --ao-requeue: send every run again, whole or not');a=p.parse_args()
     if a.ao_forward:
         _ao_forward_child()
+        return
+    if a.ao_experiment:
+        _ao_experiment_child()
         return
     init_db()
     if a.ao_requeue:

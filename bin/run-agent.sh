@@ -11,7 +11,7 @@ if (( BASH_VERSINFO[0] < 4 )); then
 fi
 export HOME="$AC_HOME"
 export PATH="$AC_BIN:${TOOL_BASH%/*}:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-source "$AC_HOME/.env"
+[ ! -r "$AC_HOME/.env" ] || source "$AC_HOME/.env"
 
 # Lock key — passed as argv[1] by the dashboard's /webhook handler. The
 # webhook computes "issue-N" / "pr-N" / "disc-N" / "global" from the
@@ -283,49 +283,6 @@ PYEOF
 
 # --- GitHub App token ---
 get_app_token() { "$AC_BIN/github-app-token.sh" 2>/dev/null; }
-
-# Get AetherClaude fork token with PR permissions (for cross-fork PR creation)
-get_fork_pr_token() {
-    python3 -c "
-import json, time, urllib.request, base64
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import padding
-
-env = {}
-for line in open('$HOME/.env'):
-    if '=' in line and not line.startswith('#'):
-        k, v = line.strip().split('=', 1)
-        env[k] = v
-
-app_id = env['GITHUB_APP_ID']
-pk = open('$HOME/.github-app-key.pem').read()
-now = int(time.time())
-header = base64.urlsafe_b64encode(json.dumps({'alg':'RS256','typ':'JWT'}).encode()).rstrip(b'=').decode()
-payload = base64.urlsafe_b64encode(json.dumps({'iat':now-60,'exp':now+600,'iss':app_id}).encode()).rstrip(b'=').decode()
-key = serialization.load_pem_private_key(pk.encode(), password=None)
-sig = key.sign(f'{header}.{payload}'.encode(), padding.PKCS1v15(), hashes.SHA256())
-jwt = f'{header}.{payload}.{base64.urlsafe_b64encode(sig).rstrip(b\"=\").decode()}'
-opener = urllib.request.build_opener()
-
-# Get AetherClaude installation (fork)
-req = urllib.request.Request('https://api.github.com/app/installations',
-    headers={'Authorization': f'Bearer {jwt}', 'Accept': 'application/vnd.github+json', 'User-Agent': 'AetherClaude'})
-installs = json.loads(opener.open(req).read())
-install_id = None
-for inst in installs:
-    if inst['account']['login'] == 'AetherClaude':
-        install_id = inst['id']
-        break
-if not install_id: install_id = installs[0]['id']
-
-# Request token with PR + contents permissions
-body = json.dumps({'permissions': {'contents': 'write', 'pull_requests': 'write', 'metadata': 'read'}}).encode()
-req2 = urllib.request.Request(f'https://api.github.com/app/installations/{install_id}/access_tokens',
-    data=body, method='POST',
-    headers={'Authorization': f'Bearer {jwt}', 'Accept': 'application/vnd.github+json', 'Content-Type': 'application/json', 'User-Agent': 'AetherClaude'})
-print(json.loads(opener.open(req2).read())['token'])
-" 2>/dev/null
-}
 
 github_api() {
     local method="$1" endpoint="$2" token="$3"

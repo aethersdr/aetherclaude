@@ -1,8 +1,8 @@
 [Unit]
 Description=AetherClaude orchestrator for %i
 Requires=ac-firewall.service tinyproxy.service
-After=ac-firewall.service tinyproxy.service ac-dc-gateway.service ac-jobserver.service
-Wants=ac-jobserver.service
+After=ac-github-control.socket ac-firewall.service tinyproxy.service ac-dc-gateway.service ac-jobserver.service
+Wants=ac-github-control.socket ac-jobserver.service
 RequiresMountsFor=/srv/aetherclaude /home/aetherclaude
 ConditionPathExists=/etc/aetherclaude/production-enabled
 

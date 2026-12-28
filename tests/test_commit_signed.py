@@ -11,6 +11,8 @@ import subprocess
 import tempfile
 import unittest
 
+from test_github_control import Service
+
 SCRIPT = Path(__file__).resolve().parents[1] / 'bin/commit-signed.js'
 FAKE = r'''
 const https = require('https'), fs = require('fs'), {EventEmitter} = require('events');
@@ -22,8 +24,6 @@ let n = 0;
 function answer(method, path, body) {
     const key = method + ' ' + path.replace(/^.*\/git\//, '');
     if (failures[key]) { failures[key]--; return [502, '']; }
-    if (path.endsWith('/installation')) return [200, {id: 1}];
-    if (path.endsWith('/access_tokens')) return [201, {token: 't'}];
     if (key.startsWith('GET ref/heads/')) return conf.head ? [200, {object: {sha: conf.head}}] : [404, {message: 'Not Found'}];
     if (key.startsWith('GET commits/')) return [200, {tree: {sha: 'tree-of-' + key.slice(12)}}];
     if (key === 'POST blobs') return [201, {sha: 'blob' + ++n}];
@@ -72,12 +72,8 @@ class SignedCommit(unittest.TestCase):
         self.main = git(self.up, 'rev-parse', 'HEAD')
         git(self.tmp, 'clone', '-q', str(self.up), str(self.wt))
         git(self.wt, 'checkout', '-q', '-b', 'fix')
-        home = self.tmp / 'home'
-        home.mkdir()
-        (home / '.env').write_text('GITHUB_APP_ID=1\n')
-        subprocess.run(['node', '-e', "const c=require('crypto');require('fs').writeFileSync(process.argv[1],"
-                        "c.generateKeyPairSync('rsa',{modulusLength:2048}).privateKey.export({type:'pkcs8',format:'pem'}))",
-                        str(home / '.github-app-key.pem')], check=True)
+        self.service = Service(self.tmp)
+        self.addCleanup(self.service.close)
         (self.tmp / 'fake.js').write_text(FAKE)
 
     def push(self, files, removed=(), **conf):
@@ -90,7 +86,7 @@ class SignedCommit(unittest.TestCase):
         (self.tmp / 'conf.json').write_text(json.dumps(conf))
         r = subprocess.run([shutil.which('node'), '-r', str(self.tmp / 'fake.js'), str(SCRIPT), 'bot/fix',
                             'Fix it (#1).\n\nWhy.\n', str(self.wt)], capture_output=True, text=True, timeout=60, cwd=self.tmp,
-                           env={'PATH': '/usr/local/bin:/usr/bin:/bin', 'HOME': str(self.tmp / 'home'), 'FAKE_DIR': str(self.tmp)})
+                           env={'PATH': '/usr/local/bin:/usr/bin:/bin', 'HOME': str(self.tmp), 'AC_GITHUB_CONTROL': self.service.path, 'FAKE_DIR': str(self.tmp)})
         self.calls = [json.loads(l) for l in (self.tmp / 'log').read_text().splitlines()]
         return json.loads(r.stdout), r.returncode
 

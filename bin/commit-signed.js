@@ -15,40 +15,19 @@
 //
 // Outputs JSON: {sha: "...", verified: true} on success, {error: "..."} on failure.
 
-const crypto = require('crypto');
 const https = require('https');
 const fs = require('fs');
 const path = require('path');
 const { execFileSync, execSync } = require('child_process');
 
-const HOME = require('os').homedir();
 const UPSTREAM_REPO = 'aethersdr/AetherSDR';
 const [REPO_OWNER, REPO_NAME] = UPSTREAM_REPO.split('/');
 
-function loadEnv() {
-    const env = {};
-    try {
-        fs.readFileSync(path.join(HOME, '.env'), 'utf8').split('\n').forEach(l => {
-            if (l && !l.startsWith('#') && l.includes('=')) {
-                const [k, ...v] = l.split('=');
-                env[k.trim()] = v.join('=').trim();
-            }
-        });
-    } catch (e) {}
-    return env;
+function appToken() {
+    return execFileSync(`${__dirname}/github-app-token.sh`, { encoding: 'utf8', timeout: 90000, stdio: ['ignore', 'pipe', 'inherit'] }).trim();
 }
 
-function makeJWT(env) {
-    const pk = fs.readFileSync(path.join(HOME, '.github-app-key.pem'), 'utf8');
-    const now = Math.floor(Date.now() / 1000);
-    const h = Buffer.from('{"alg":"RS256","typ":"JWT"}').toString('base64url');
-    const p = Buffer.from(JSON.stringify({iat: now - 60, exp: now + 600, iss: env.GITHUB_APP_ID})).toString('base64url');
-    const s = crypto.createSign('RSA-SHA256');
-    s.update(`${h}.${p}`);
-    return `${h}.${p}.${s.sign(pk, 'base64url')}`;
-}
-
-function apiCall(method, apiPath, body, token, bearer) {
+function apiCall(method, apiPath, body, token) {
     return new Promise((resolve, reject) => {
         const data = body ? JSON.stringify(body) : null;
         const opts = {
@@ -56,7 +35,7 @@ function apiCall(method, apiPath, body, token, bearer) {
             path: apiPath,
             method: method,
             headers: {
-                'Authorization': `${bearer ? 'Bearer' : 'token'} ${token}`,
+                'Authorization': `token ${token}`,
                 'Accept': 'application/vnd.github+json',
                 'User-Agent': 'AetherClaude-Commit/1.0',
                 'Content-Type': 'application/json'
@@ -111,13 +90,8 @@ async function main() {
         process.exit(1);
     }
 
-    // 1. Get installation token (using App aethersdr org install)
-    const env = loadEnv();
-    const jwt = makeJWT(env);
-    const inst = await apiCall('GET', `/repos/${UPSTREAM_REPO}/installation`, null, jwt, true);
-    const perms = {repositories: [UPSTREAM_REPO.split('/')[1]], permissions: {contents: 'write', pull_requests: 'write', metadata: 'read'}};
-    const tokResp = await apiCall('POST', `/app/installations/${inst.id}/access_tokens`, perms, jwt, true);
-    const token = tokResp.token;
+    // 1. Get an installation token
+    const token = appToken();
 
     // 2. Compute file changes vs origin/main
     git('fetch origin main --quiet', worktree);
@@ -179,7 +153,7 @@ async function main() {
     const api = `/repos/${UPSTREAM_REPO}/git`;
     let head = null;
     try {
-        head = (await retried('GET', `${api}/ref/heads/${branch}`, null, token, false)).object.sha;
+        head = (await retried('GET', `${api}/ref/heads/${branch}`, null, token)).object.sha;
     } catch (e) {
         if (e.status !== 404) throw e;
     }
@@ -191,22 +165,22 @@ async function main() {
     // 4. Upload the files, then make the tree and the commit.
     const tree = deletions.map(d => ({path: d.path, mode: '100644', type: 'blob', sha: null}));
     for (const {path: file, contents} of additions) {
-        const blob = await retried('POST', `${api}/blobs`, {content: contents, encoding: 'base64'}, token, false);
+        const blob = await retried('POST', `${api}/blobs`, {content: contents, encoding: 'base64'}, token);
         // No shell here: the agent chose the file's name.
         const entry = execFileSync('git', ['ls-files', '-s', '--', file], {cwd: worktree, encoding: 'utf8'});
         const mode = entry.startsWith('100755') ? '100755' : '100644';
         tree.push({path: file, mode, type: 'blob', sha: blob.sha});
     }
-    const parentTree = (await retried('GET', `${api}/commits/${parent}`, null, token, false)).tree.sha;
-    const newTree = await retried('POST', `${api}/trees`, {base_tree: parentTree, tree}, token, false);
+    const parentTree = (await retried('GET', `${api}/commits/${parent}`, null, token)).tree.sha;
+    const newTree = await retried('POST', `${api}/trees`, {base_tree: parentTree, tree}, token);
     const commit = await retried('POST', `${api}/commits`,
-        {message: message.trim(), tree: newTree.sha, parents: [parent]}, token, false);
+        {message: message.trim(), tree: newTree.sha, parents: [parent]}, token);
 
     // 5. Point the branch at it.
     if (head) {
-        await retried('PATCH', `${api}/refs/heads/${branch}`, {sha: commit.sha, force: false}, token, false);
+        await retried('PATCH', `${api}/refs/heads/${branch}`, {sha: commit.sha, force: false}, token);
     } else {
-        await apiCall('POST', `${api}/refs`, {ref: `refs/heads/${branch}`, sha: commit.sha}, token, false);
+        await apiCall('POST', `${api}/refs`, {ref: `refs/heads/${branch}`, sha: commit.sha}, token);
     }
     const verified = commit.verification ? commit.verification.verified : null;
     console.log(JSON.stringify({sha: commit.sha, url: commit.html_url, verified, signedByGitHub: verified}));

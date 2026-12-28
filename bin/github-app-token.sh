@@ -4,6 +4,11 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/ac-host.sh"
 
+# A service that was given the key signs with it; everything else asks that service.
+if [ ! -f "${CREDENTIALS_DIRECTORY:-}/app-key" ] && [ -S "${AC_GITHUB_CONTROL:-/run/ac-github-control.sock}" ]; then
+    exec python3 "$(dirname "${BASH_SOURCE[0]}")/github_control.py" token "$@"
+fi
+
 # Signing the App JWT needs the `cryptography` module, so use the first
 # interpreter that has it: the project venv, then Homebrew's python@3.14,
 # then whatever /opt/homebrew/bin/python3 is. Never PATH's python3: the

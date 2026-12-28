@@ -138,38 +138,23 @@ for pattern in "${CREDENTIAL_PATTERNS[@]}"; do
     fi
 done
 
-# --- Check 4b: literal secret values from .env ---
+# --- Check 4b: literal secret values ---
 #
 # The patterns above match known vendor credential shapes. This check also
-# blocks the literal values loaded from .env, which are opaque strings that no
-# such pattern would recognise. Mirrors validateContent in the MCP server, so
-# the comment path and the push path enforce the same rule.
-#
-# Containment at the exit: whatever a diff was assembled from, a configured
-# secret value cannot leave in it.
-#
-# Values never reach argv — `ps` is world-readable — so patterns are passed to
-# grep over a pipe via process substitution. Only the variable NAME is logged.
-ENV_FILE=$AC_HOME/.env
-if [ -r "$ENV_FILE" ]; then
-    ADDED_LINES=$(printf '%s' "$DIFF_CONTENT" | grep '^+' || true)
-    if [ -n "$ADDED_LINES" ]; then
-        while IFS='=' read -r env_key env_val; do
-            # Only credential-looking names. .env also holds GALILEO_PROJECT
-            # ("aetherclaude") and a console URL — legitimate strings in real
-            # diffs, and blocking on those would fail every PR.
-            case "$env_key" in
-                *SECRET*|*TOKEN*|*KEY*|*BEARER*|*PASSWORD*|*PASSWD*|*CREDENTIAL*|*PRIVATE*) ;;
-                *) continue ;;
-            esac
-            # Length floor: a short or placeholder value would be a substring
-            # of ordinary code and wedge every diff.
-            [ "${#env_val}" -ge 8 ] || continue
-            if grep -qF -f <(printf '%s\n' "$env_val") <<< "$ADDED_LINES"; then
-                log "BLOCKED: diff contains the literal value of ${env_key}"
-                ERRORS=$((ERRORS + 1))
-            fi
-        done < "$ENV_FILE"
+# blocks the literal values of the host's secrets, which are opaque strings
+# that no such pattern would recognise. The GitHub service holds them and does
+# the comparing, as it does for comments. A diff that can't be checked is
+# blocked. The lines go over a pipe: argv is world-readable.
+ADDED_LINES=$(printf '%s' "$DIFF_CONTENT" | grep '^+' || true)
+if [ -n "$ADDED_LINES" ]; then
+    SECRET_RC=0
+    printf '%s\n' "$ADDED_LINES" | python3 "$AC_BIN/github_control.py" check 2>/dev/null || SECRET_RC=$?
+    if [ "$SECRET_RC" -eq 3 ]; then
+        log "BLOCKED: diff contains the literal value of a secret"
+        ERRORS=$((ERRORS + 1))
+    elif [ "$SECRET_RC" -ne 0 ]; then
+        log "BLOCKED: the diff could not be checked for secrets"
+        ERRORS=$((ERRORS + 1))
     fi
 fi
 

@@ -1,0 +1,14 @@
+[Unit]
+Description=GitHub tokens and the secret check for the host's scripts
+
+[Socket]
+ListenStream=/run/ac-github-control.sock
+SocketUser=root
+SocketGroup=aetherclaude
+SocketMode=0660
+Accept=yes
+MaxConnections=32
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

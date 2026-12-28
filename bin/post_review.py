@@ -122,16 +122,6 @@ def parse(text, count):
     return body, blockers, items
 
 
-def env_secrets(path):
-    try:
-        lines = Path(path).read_text().splitlines()
-    except OSError:
-        return []
-    pairs = [l.split('=', 1) for l in lines if '=' in l and not l.startswith('#')]
-    return [v.strip('"\'') for k, v in pairs
-            if re.search('SECRET|TOKEN|KEY|BEARER|PASSW|CREDENTIAL|PRIVATE', k) and len(v) >= 8]
-
-
 def submit(request, log, items_file, out, session):
     items = json.loads(Path(items_file).read_text())
     body, blockers, judged = parse(Path(log).read_text(errors='replace'), len(items))
@@ -145,7 +135,12 @@ def submit(request, log, items_file, out, session):
                'items': [{'id': item['id'], 'kind': item['kind'], 'by': item['by'], 'where': item.get('where', ''),
                           'resolved': judged[n][0], 'evidence': judged[n][1]} for n, item in enumerate(items, 1)]}
     text = json.dumps(verdict)
-    if any(s in text for s in env_secrets(Path.home() / '.env')):
+    import github_control   # not at the top: the posting service runs this file with -I
+    try:
+        found = github_control.contains_secret(text)
+    except OSError:
+        raise Stop('The review text could not be checked for secrets, so it was not passed on.')
+    if found:
         raise Stop('The review text contains a secret, so it was not passed on.')
     tmp = Path(f'{out}.new')
     tmp.write_text(text)

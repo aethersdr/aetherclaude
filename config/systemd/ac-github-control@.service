@@ -1,0 +1,37 @@
+[Unit]
+Description=Answer one GitHub control request
+Requires=tinyproxy.service
+After=tinyproxy.service
+CollectMode=inactive-or-failed
+
+[Service]
+User=acgithub
+LoadCredential=app-key:/home/aetherclaude/.github-app-key.pem
+LoadCredential=env:/home/aetherclaude/.env
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+LogsDirectory=ac-github
+LogsDirectoryMode=0755
+UMask=0022
+Environment=HTTPS_PROXY=http://127.0.0.1:8888
+ExecStart=/srv/aetherclaude/repo/.venv/bin/python3 -B /srv/aetherclaude/repo/bin/github_control.py serve
+RuntimeMaxSec=2min
+MemoryMax=512M
+TasksMax=64
+IPAddressDeny=any
+IPAddressAllow=localhost
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectProc=invisible
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=yes

@@ -1,7 +1,8 @@
 [Unit]
 Description=Check AetherSDR PR %i with a debug build
 Requires=ac-firewall.service tinyproxy.service
-After=ac-firewall.service tinyproxy.service
+Wants=ac-github-control.socket
+After=ac-github-control.socket ac-firewall.service tinyproxy.service
 RequiresMountsFor=/srv/aetherclaude /home/aetherclaude
 ConditionPathExists=/etc/aetherclaude/production-enabled
 

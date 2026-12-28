@@ -2,12 +2,10 @@
 # run-eval.sh — score AetherClaude's three flows against curated datasets and
 # publish the results to Galileo + the dashboard Eval panel.
 #
-# Runs OUTSIDE the sandbox (as the dashboard/operator user): it needs `claude`,
-# the skill templates, SPLUNK_AO_O11Y_TOKEN, and outbound to Anthropic and
-# Splunk Agent Observability (Galileo). It is never invoked by run-agent.sh.
-# Aggregates are POSTed (HMAC-signed) to the dashboard's /api/eval-ingest as
-# kind=experiment so the panel shows per-flow scores; full per-case traces go to
-# Agent Observability via run_experiment.
+# It needs `claude`, the skill templates and outbound to Anthropic, and is never
+# invoked by run-agent.sh. The scores and answers go to the dashboard through
+# the GitHub service (kind=experiment): the Eval panel shows the per-flow
+# scores, and the dashboard logs the answers in Agent Observability (Galileo).
 #
 # Usage:
 #   run-eval.sh                     # all flows, live claude runner
@@ -16,11 +14,8 @@
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/ac-host.sh"
 
-[ -f "$HOME/.env" ] && set -a && . "$HOME/.env" && set +a || true
-
 DATASETS="${AETHER_EVAL_DATASETS:-.galileo/datasets}"
 SKILLS_DIR="${AETHER_SKILLS_DIR:-$AC_HOME/skills}"
-DASHBOARD="${AETHER_DASHBOARD_URL:-http://localhost:8080/api/eval-ingest}"
 ONLY_FLOW=""
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -30,10 +25,8 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-export DATASETS SKILLS_DIR DASHBOARD ONLY_FLOW
+export DATASETS SKILLS_DIR ONLY_FLOW AC_BIN
 
-# Prefer a venv python that has the galileo SDK (for run_experiment logging);
-# fall back to system python3 (scoring + dashboard POST work without galileo).
 EVAL_PYTHON="${AETHER_EVAL_PYTHON:-}"
 if [ -z "$EVAL_PYTHON" ]; then
     if [ -x "$AC_VENV/bin/python3" ]; then
@@ -44,14 +37,11 @@ if [ -z "$EVAL_PYTHON" ]; then
 fi
 
 "$EVAL_PYTHON" - <<'PY'
-import hashlib, hmac, json, os, re, subprocess, sys
+import json, os, re, subprocess, sys
 
 DATASETS = os.environ['DATASETS']
 SKILLS_DIR = os.environ['SKILLS_DIR']
-DASHBOARD = os.environ['DASHBOARD']
 ONLY = os.environ.get('ONLY_FLOW') or None
-SECRET = os.environ.get('WEBHOOK_SECRET', '')
-GALILEO_PROJECT = os.environ.get('SPLUNK_AO_PROJECT', 'aetherclaude')
 
 SKILL_FILE = {'triage': 'triage-issue', 'implement': 'implement-fix', 'review': 'review-pr'}
 
@@ -161,35 +151,14 @@ def score_review(out, exp):
 
 SCORERS = {'triage': score_triage, 'implement': score_implement, 'review': score_review}
 
-def try_galileo(flow, cases):
-    """Best-effort: log the experiment to Splunk Agent Observability (Galileo).
-    Never blocks scoring."""
-    if not os.environ.get('SPLUNK_AO_O11Y_TOKEN'):
-        return
+def post_results(flow, scores, answers):
+    """The scores go to the Eval panel, and the dashboard logs the answers as
+    an experiment. Never fails the job."""
+    record = json.dumps({'kind': 'experiment', 'flow': flow, 'status': 'ok', 'scores': scores, 'answers': answers})
     try:
-        from splunk_ao.experiments import run_experiment
-        # Prefix the experiment name with the project so everything this job
-        # creates stays namespaced.
-        exp_name = f'{GALILEO_PROJECT}-{flow}'
-        run_experiment(exp_name, project=GALILEO_PROJECT,
-                       dataset=[{'input': json.dumps(c['input'])} for c in cases],
-                       function=lambda inp: run_agent(flow, {'input': json.loads(inp['input']) if isinstance(inp, dict) else inp}),
-                       metrics=[])
-        print(f'  logged experiment {exp_name} → Agent Observability')
-    except Exception as e:
-        print(f'  Agent Observability experiment skipped: {e}', file=sys.stderr)
-
-def post_aggregate(flow, scores):
-    body = json.dumps({'kind': 'experiment', 'flow': flow, 'status': 'ok', 'scores': scores}).encode()
-    try:
-        import urllib.request
-        headers = {'Content-Type': 'application/json'}
-        if SECRET:
-            headers['X-Ingest-Signature'] = hmac.new(SECRET.encode(), body, hashlib.sha256).hexdigest()
-        req = urllib.request.Request(DASHBOARD, data=body, method='POST', headers=headers)
-        urllib.request.urlopen(req, timeout=5)
-        print(f'  posted {flow} aggregate → dashboard')
-    except Exception as e:
+        subprocess.run([os.environ['AC_BIN'] + '/github_control.py', 'ingest'], input=record, text=True, check=True, timeout=60)
+        print(f'  posted {flow} results → dashboard')
+    except (OSError, subprocess.SubprocessError) as e:
         print(f'  dashboard post failed: {e}', file=sys.stderr)
 
 flows = [ONLY] if ONLY else ['triage', 'implement', 'review']
@@ -201,15 +170,15 @@ for flow in flows:
         rc = 1
         continue
     print(f'{flow}: scoring {len(cases)} cases...')
-    totals = {}
+    totals, answers = {}, []
     for c in cases:
         out = run_agent(flow, c)
+        answers.append([json.dumps(c['input']), out])
         s = SCORERS[flow](out, c.get('expected', {}))
         for k, v in s.items():
             totals.setdefault(k, []).append(v)
     means = {k: round(sum(v) / len(v), 3) for k, v in totals.items()}
     print(f'{flow}: {json.dumps(means)}')
-    try_galileo(flow, cases)
-    post_aggregate(flow, means)
+    post_results(flow, means, answers)
 sys.exit(rc)
 PY
