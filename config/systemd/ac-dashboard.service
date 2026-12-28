@@ -38,7 +38,9 @@ BindPaths=/run/ac-dashboard/splunk:/home/aetherclaude/.splunk
 BindReadOnlyPaths=/run/ac-dashboard/settings.json:/home/aetherclaude/.claude/settings.json
 BindReadOnlyPaths=/run/ac-dashboard/defenseclaw:/home/aetherclaude/.defenseclaw
 BindReadOnlyPaths=/run/ac-dashboard/workspace:/srv/aetherclaude/workspace/AetherSDR
+# The scripts in bin read ../config.
 BindReadOnlyPaths=/srv/aetherclaude/repo/bin:/home/aetherclaude/bin
+BindReadOnlyPaths=/srv/aetherclaude/repo/config:/home/aetherclaude/config
 BindReadOnlyPaths=/srv/aetherclaude/repo/skills:/home/aetherclaude/skills
 BindReadOnlyPaths=/home/aetherclaude/.local
 InaccessiblePaths=-/home/aetherclaude/.defenseclaw/.env -/home/aetherclaude/.defenseclaw/device.key
