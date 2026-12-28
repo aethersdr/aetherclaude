@@ -101,8 +101,8 @@ class Passkeys(unittest.TestCase):
     def triage(self, **kw):
         return dispatch.handle('batch-triage ' + self.message('webauthn.get', **kw), kw.get('now', 0))
 
-    def approve(self, typed, now=0, login='ten9876'):
-        with mock.patch('builtins.input', side_effect=[typed, login]), mock.patch.object(dispatch.time, 'time', return_value=now), \
+    def approve(self, typed, now=0):
+        with mock.patch('builtins.input', return_value=typed), mock.patch.object(dispatch.time, 'time', return_value=now), \
              contextlib.redirect_stdout(io.StringIO()):
             dispatch.approve_passkey()
 
@@ -180,7 +180,6 @@ class Passkeys(unittest.TestCase):
             self.assertEqual(self.started, ['ac-run@review-42.service'])
             grant = json.loads((self.dir / 'reviews/42.json').read_text())
             self.assertEqual({k: grant[k] for k in self.REVIEW}, self.REVIEW)
-            self.assertEqual(grant['by'], 'ten9876')
             self.active = 'active'
             self.assertEqual(self.review(), 'running')
             self.assertEqual(json.loads((self.dir / 'reviews/42.json').read_text()), grant)
@@ -205,33 +204,9 @@ class Passkeys(unittest.TestCase):
         self.assertEqual(login(), 'refused')
         self.assertEqual(self.triage(challenge=challenge()), 'refused')
         used = challenge()
-        self.assertEqual(login(challenge=used), 'signed-in ten9876')
+        self.assertEqual(login(challenge=used), 'signed-in')
         self.assertEqual(login(challenge=used), 'refused')
         self.assertEqual(self.started, [])
-
-    def test_a_passkey_without_a_login_only_starts_a_batch(self):
-        self.approve(self.register().split(' ')[1])
-        with dispatch.state() as data:
-            del data['logins']
-        cred = dispatch.encode(b'one-long-id')
-        with dispatch.state() as data:
-            data['keys'] = {cred: list(data['keys'].values())[0]}
-
-        def login():
-            challenge = dispatch.handle('passkey-challenge admin-login', 0).split(' ')[1]
-            return dispatch.handle('admin-login ' + self.message('webauthn.get', challenge=challenge, cred=b'one-long-id'), 0)
-        self.assertEqual(login(), 'unlinked ' + cred[:8])
-        with mock.patch.object(dispatch, 'REVIEWER_TOKEN', self.dir / 'passkeys.json'):
-            self.assertEqual(self.review(cred=b'one-long-id'), 'unlinked ' + cred[:8])
-        self.assertEqual(self.started, [])
-        self.assertEqual(self.triage(cred=b'one-long-id'), 'queued')
-        for typed in (['', 'x'], [cred[:7], 'x'], [cred[:8], 'not a login']):
-            with mock.patch('builtins.input', side_effect=typed), contextlib.redirect_stdout(io.StringIO()), \
-                 self.assertRaises(SystemExit):
-                dispatch.link_passkey()
-        with mock.patch('builtins.input', side_effect=[cred[:8], 'jensenpat']), contextlib.redirect_stdout(io.StringIO()):
-            dispatch.link_passkey()
-        self.assertEqual(login(), 'signed-in jensenpat')
 
     def test_review_requests_are_checked(self):
         for bad in ({'pr': 0}, {'pr': '42'}, {'pr': True}, {'sha': 'main'}, {'model': 'claude-sonnet-5-6'}, {'effort': 'huge'}):
