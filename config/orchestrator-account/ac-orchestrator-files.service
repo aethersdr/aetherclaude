@@ -1,0 +1,12 @@
+[Unit]
+Description=Folders shared between the orchestrator's and the agent's accounts
+RequiresMountsFor=/srv/aetherclaude /home/aetherclaude
+After=systemd-sysusers.service systemd-tmpfiles-setup.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+RuntimeDirectory=ac-orchestrator
+RuntimeDirectoryMode=0700
+ExecStart=/usr/bin/bash /srv/aetherclaude/repo/bin/orchestrator-mounts.sh up
+ExecStop=/usr/bin/bash /srv/aetherclaude/repo/bin/orchestrator-mounts.sh down

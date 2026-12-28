@@ -395,9 +395,9 @@ run_antares_pr() {
     local out="${cache_dir}/issue-${number}.json"
     log "ANTARES: ${kind} #${number} — class sweep on the PR scope${first_cwe:+, ${first_cwe} first}"
     record_action "$number" "detect" "detect" "started" "class sweep${first_cwe:+, ${first_cwe} first}"
-    "$TOOL_PYTHON" "$runner" --repo "$repo_dir" --diff "$diff_file" --pr "$number" \
+    ( cd "$repo_dir" && "$AC_BIN/claude-run" antares-pr.py --repo "$repo_dir" --diff - --pr "$number" \
         --out "$out" --latest "$AC_LOGS/antares-latest.json" \
-        ${first_cwe:+--first-cwe "$first_cwe"} > /dev/null 2>&1 || true
+        ${first_cwe:+--first-cwe "$first_cwe"} < "$diff_file" ) > /dev/null 2>&1 || true
     [ -s "$out" ] || {
         record_action "$number" "detect" "error" "failure" "no detector output"
         return 0
@@ -455,10 +455,10 @@ run_validator() {
         log "VALIDATOR: fuzzing ${file} (${fuzz_seconds}s) for #${number}"
         record_action "$number" "validate" "started" "started" "$file"
         vout="$AC_DATA/antares/validate-${number}.json"
-        "$validator" --repo "$repo_dir" --file "$file" \
+        ( cd "$repo_dir" && "$AC_BIN/claude-run" fuzz-finding.sh --repo "$repo_dir" --file "$file" \
             --harness "$harness" --dict "$dict" --seed "$seed" \
             --seconds "$fuzz_seconds" ${cwe:+--cwe "$cwe"} \
-            --out "$vout" >/dev/null 2>&1 || true
+            --out "$vout" </dev/null ) >/dev/null 2>&1 || true
         verdict="$(jq -r '.verdict // "error"' "$vout" 2>/dev/null || echo error)"
         record_action "$number" "validate" "$verdict" "success" "$file"
         log "VALIDATOR: #${number} ${file} -> ${verdict}"
@@ -582,17 +582,7 @@ CLAUDE_MIN_TOKEN_SECS=${CLAUDE_MIN_TOKEN_SECS:-600}  # 10 minutes minimum
 
 check_token_time() {
     local remaining
-    remaining=$(python3 -c "
-import json, time
-try:
-    creds = json.load(open('$HOME/.claude/.credentials.json'))
-    oauth = creds.get('claudeAiOauth', {})
-    expires_ms = oauth.get('expiresAt', 0)
-    remaining = int((expires_ms / 1000) - time.time())
-    print(remaining)
-except:
-    print(-1)
-" 2>/dev/null)
+    remaining=$("$AC_BIN/claude-run" sign-in </dev/null 2>/dev/null)
     echo "${remaining:--1}"
 }
 
@@ -3315,7 +3305,7 @@ log "Scope: skills=[${EVENT_SKILLS:-none}] tools=[${EVENT_TOOLS:-none}]"
 # event routes to actually use (computed in EVENT_TOOLS below). Empty list
 # = no skills, skip entirely. "all" = full manifest scan (interval/manual).
 if command -v mcp-scanner &>/dev/null && [ -n "${EVENT_TOOLS:-}" ]; then
-    MCP_MANIFEST="${HOME}/config/mcp-tools.json"
+    MCP_MANIFEST="$AC_ROOT/config/mcp-tools.json"
     MCP_LATEST="$LOGDIR/mcp-scan-latest.json"
     if [ -f "$MCP_MANIFEST" ]; then
         # Build the tools file we'll actually scan: the full manifest, or

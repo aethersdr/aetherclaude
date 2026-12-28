@@ -20,6 +20,9 @@ PrivateTmp=yes
 PrivateDevices=yes
 NoNewPrivileges=yes
 ProtectSystem=strict
+# Everything outside goes through the local proxy and its allowlist.
+IPAddressDeny=any
+IPAddressAllow=localhost
 ReadWritePaths=/srv/aetherclaude/logs /srv/aetherclaude/state /srv/aetherclaude/workspace /srv/aetherclaude/checks/in
 ProtectKernelTunables=yes
 ProtectKernelModules=yes

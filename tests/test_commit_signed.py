@@ -7,8 +7,10 @@ import base64
 import json
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import tempfile
+import threading
 import unittest
 
 from test_github_control import Service
@@ -75,6 +77,8 @@ class SignedCommit(unittest.TestCase):
         self.service = Service(self.tmp)
         self.addCleanup(self.service.close)
         (self.tmp / 'fake.js').write_text(FAKE)
+        self.env = {'PATH': '/usr/local/bin:/usr/bin:/bin', 'HOME': str(self.tmp),
+                    'AC_GITHUB_CONTROL': self.service.path, 'FAKE_DIR': str(self.tmp)}
 
     def push(self, files, removed=(), **conf):
         for name, text in files.items():
@@ -86,8 +90,9 @@ class SignedCommit(unittest.TestCase):
         (self.tmp / 'conf.json').write_text(json.dumps(conf))
         r = subprocess.run([shutil.which('node'), '-r', str(self.tmp / 'fake.js'), str(SCRIPT), 'bot/fix',
                             'Fix it (#1).\n\nWhy.\n', str(self.wt)], capture_output=True, text=True, timeout=60, cwd=self.tmp,
-                           env={'PATH': '/usr/local/bin:/usr/bin:/bin', 'HOME': str(self.tmp), 'AC_GITHUB_CONTROL': self.service.path, 'FAKE_DIR': str(self.tmp)})
-        self.calls = [json.loads(l) for l in (self.tmp / 'log').read_text().splitlines()]
+                           env=self.env)
+        sent = self.tmp / 'log'
+        self.calls = [json.loads(l) for l in sent.read_text().splitlines()] if sent.exists() else []
         return json.loads(r.stdout), r.returncode
 
     def sent(self, call):
@@ -126,6 +131,41 @@ class SignedCommit(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn('/git/commits: HTTP 502', out['error'])
         self.assertFalse([c for c in self.calls if '/refs' in c['call']])
+
+    def test_only_regular_files_are_published(self):
+        secret = self.tmp / 'secret'
+        secret.write_text('not for GitHub')
+        (self.wt / 'edited').unlink()
+        (self.wt / 'edited').symlink_to(secret)
+        out, rc = self.push({'added': 'x'})
+        self.assertEqual(rc, 1)
+        self.assertIn('"edited" is not a regular file', out['error'])
+        self.assertEqual(self.calls, [])
+
+    def test_unusual_names_and_binary_content(self):
+        out, rc = self.push({'tab\tünï "q"': 'x\x00\r\n'})
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.sent('/git/trees')[0]['tree'][0]['path'], 'tab\tünï "q"')
+        self.assertEqual(base64.b64decode(self.sent('/git/blobs')[0]['content']), b'x\x00\r\n')
+
+    def test_goes_through_the_proxy(self):
+        seen = []
+        server = socket.create_server(('127.0.0.1', 0))
+        self.addCleanup(server.close)
+
+        def proxy():
+            conn, _ = server.accept()
+            with conn:
+                seen.append(conn.recv(4096).split(b'\r\n')[0])
+                conn.sendall(b'HTTP/1.1 403 Filtered\r\n\r\n')
+        threading.Thread(target=proxy, daemon=True).start()
+        (self.tmp / 'fake.js').write_text('')
+        env = {**self.env, 'HTTPS_PROXY': f'http://127.0.0.1:{server.getsockname()[1]}'}
+        r = subprocess.run([shutil.which('node'), str(SCRIPT.with_name('create-pr.js')), 'title', 'bot/fix', '1'],
+                           capture_output=True, text=True, timeout=60, cwd=self.tmp, env=env)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(seen, [b'CONNECT api.github.com:443 HTTP/1.1'])
+        self.assertIn('agent,', SCRIPT.read_text())
 
     def test_file_names_reach_no_shell(self):
         out, rc = self.push({'a$(touch hit)`touch hit`': 'x'})

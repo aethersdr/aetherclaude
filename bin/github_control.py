@@ -29,7 +29,7 @@ import urllib.request
 
 SOCKET = os.environ.get('AC_GITHUB_CONTROL', '/run/ac-github-control.sock')
 TOKENS = {'token': [], 'token --git-only': ['--git-only']}
-CALLERS = ('aetherclaude', 'acdash')
+CALLERS = os.environ.get('AC_CALLERS', 'aetherclaude,acdash').split(',')
 INGEST_URL = 'http://127.0.0.1:8080/api/eval-ingest'
 MAX_TEXT = 64 * 1024 * 1024
 SECRET_NAME = re.compile('SECRET|TOKEN|KEY|BEARER|PASSW|CREDENTIAL|PRIVATE')
@@ -86,12 +86,21 @@ def answer(request, stream):
     return 'secret' if any(v.encode() in text for v in values) else 'clean'
 
 
+def unit_of(pid):
+    """The systemd unit a process belongs to."""
+    try:
+        return Path(f'/proc/{pid}/cgroup').read_text().strip().rsplit('/', 1)[-1]
+    except OSError:
+        return None
+
+
 def serve():
     with socket.socket(fileno=os.dup(0)) as client:
         pid, uid, _ = struct.unpack('3i', client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
         caller = pwd.getpwuid(uid).pw_name
         if caller not in CALLERS:
             sys.exit(f'refused {caller}')
+        unit = unit_of(pid)   # before the caller can end
         client.settimeout(60)
         stream = client.makefile('rb')
         request = stream.readline(64).decode('ascii', 'replace').strip()
@@ -99,7 +108,7 @@ def serve():
             reply, error = answer(request, stream), None
         except (ValueError, KeyError, OSError, subprocess.SubprocessError) as e:
             reply, error = '', type(e).__name__
-        entry = {'at': int(time.time()), 'caller': caller, 'pid': pid, 'request': request[:20],
+        entry = {'at': int(time.time()), 'caller': caller, 'unit': unit, 'pid': pid, 'request': request[:20],
                  'result': error or (reply if request == 'check' else 'ok')}
         with open(f"{os.environ['LOGS_DIRECTORY']}/control.jsonl", 'a') as f:
             f.write(json.dumps(entry) + '\n')

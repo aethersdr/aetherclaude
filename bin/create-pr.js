@@ -8,6 +8,8 @@ const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
 
+const agent = new https.Agent({ proxyEnv: process.env });
+
 const HOME = require('os').homedir();
 const UPSTREAM_REPO = 'aethersdr/AetherSDR';
 // No fork — push and PR are on the same upstream repo
@@ -23,6 +25,7 @@ function apiCall(method, apiPath, body, token) {
             hostname: 'api.github.com',
             path: apiPath,
             method: method,
+            agent,
             headers: {
                 'Authorization': `token ${token}`,
                 'Accept': 'application/vnd.github+json',

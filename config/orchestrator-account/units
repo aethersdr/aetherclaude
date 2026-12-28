@@ -1,0 +1,18 @@
+# UNIT  SETTINGS: installed as /etc/systemd/system/UNIT.d/50-orchestrator-account.conf
+ac-run@.service                  orchestrator.conf
+ac-pr-check@.service             orchestrator.conf
+ac-break-finder.service          orchestrator.conf
+ac-task@contributors.service     orchestrator.conf
+ac-task@batch-triage.service     orchestrator.conf
+ac-task@eval.service             orchestrator.conf
+ac-task@antares-sweep.service    reader.conf
+ac-task@cpp-aibom.service        reader.conf
+ac-task@agent-sbom.service       reader.conf
+ac-dc-gateway.service            reader.conf
+ac-claude@.service               claude.conf
+ac-claude.socket                 socket.conf
+ac-github-control.socket         socket.conf
+ac-dispatch.socket               socket.conf
+ac-github-control@.service       callers.conf
+ac-dispatch@.service             callers.conf
+ac-dashboard.service             dashboard.conf

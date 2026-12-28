@@ -14,7 +14,7 @@ The combined result goes to the per-PR cache the Validator and the dashboard
 read: candidates ordered by how many classes named them, then rank.
 
 Usage:
-  antares-pr.py --repo PR_HEAD --diff DIFF --pr N --out CACHE [--latest FEED]
+  antares-pr.py --repo PR_HEAD --diff DIFF|- --pr N --out CACHE [--latest FEED]
                 [--first-cwe CWE-N] [--classes CWE-416,CWE-415,...]
 Prints the combined JSON. Fail-open: errors give verdict 'error'.
 """
@@ -121,6 +121,10 @@ def main():
     work = tempfile.mkdtemp(prefix='antares-pr-')
     try:
         scope_path = os.path.join(work, 'scope.txt')
+        if a.diff == '-':
+            a.diff = os.path.join(work, 'diff')
+            with open(a.diff, 'wb') as fh:
+                shutil.copyfileobj(sys.stdin.buffer, fh)
         scope = scope_files(a.repo, a.diff, scope_path)
         if not scope:
             res = {'verdict': 'skipped', 'note': 'no changed code in the PR', 'candidates': [],

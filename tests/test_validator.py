@@ -16,7 +16,8 @@ class Verdicts(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
         (self.tmp / 'repo/src/core').mkdir(parents=True)
-        (self.tmp / 'repo/src/core/AdifParser.cpp').write_text('int x;\n')
+        for name in ('AdifParser', 'CtyDatParser'):
+            (self.tmp / f'repo/src/core/{name}.cpp').write_text('int x;\n')
         # ccache and Ninja work in their own folders here.
         patch = mock.patch.dict(os.environ, {'CCACHE_DIR': str(self.tmp / 'ccache')})
         patch.start()

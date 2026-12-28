@@ -1,0 +1,328 @@
+{
+ "tools": [
+  {
+   "name": "read_issue",
+   "description": "Read a GitHub issue",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "issue_number": {
+      "type": "number"
+     }
+    },
+    "required": [
+     "issue_number"
+    ]
+   }
+  },
+  {
+   "name": "list_issue_comments",
+   "description": "List comments on an issue",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "issue_number": {
+      "type": "number"
+     }
+    },
+    "required": [
+     "issue_number"
+    ]
+   }
+  },
+  {
+   "name": "comment_on_issue",
+   "description": "Post a comment on an issue",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "issue_number": {
+      "type": "number"
+     },
+     "body": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "issue_number",
+     "body"
+    ]
+   }
+  },
+  {
+   "name": "search_issues",
+   "description": "Search issues",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "query": {
+      "type": "string"
+     },
+     "max_results": {
+      "type": "number"
+     }
+    },
+    "required": [
+     "query"
+    ]
+   }
+  },
+  {
+   "name": "list_open_prs",
+   "description": "List open PRs",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "max_results": {
+      "type": "number"
+     }
+    },
+    "required": []
+   }
+  },
+  {
+   "name": "create_pull_request",
+   "description": "Create a PR from fork",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "title": {
+      "type": "string"
+     },
+     "body": {
+      "type": "string"
+     },
+     "head": {
+      "type": "string"
+     },
+     "base": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "title",
+     "body",
+     "head",
+     "base"
+    ]
+   }
+  },
+  {
+   "name": "create_pr_review",
+   "description": "Post a PR review (COMMENT only). Put every finding in `body`, each located by `file:line` (new-file line numbers) with the snippet quoted and, for a mechanical fix, the replacement in a fenced code block. Do not pass `comments`: main requires every review conversation to be resolved before merge, so each inline thread is a merge blocker. `comments` ({path, line} on the new-file/RIGHT side; start_line for a range) is only for the rare finding that cannot be understood from a file:line reference plus a quoted snippet; say why in the body. Anchors must be lines present in the PR diff or GitHub rejects them (the tool then folds them into the body).",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "pr_number": {
+      "type": "number"
+     },
+     "body": {
+      "type": "string"
+     },
+     "comments": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        },
+        "line": {
+         "type": "number"
+        },
+        "start_line": {
+         "type": "number"
+        },
+        "side": {
+         "type": "string",
+         "enum": [
+          "LEFT",
+          "RIGHT"
+         ]
+        },
+        "body": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path",
+        "line",
+        "body"
+       ]
+      }
+     }
+    },
+    "required": [
+     "pr_number",
+     "body"
+    ]
+   }
+  },
+  {
+   "name": "list_pr_files",
+   "description": "List files changed in a PR",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "pr_number": {
+      "type": "number"
+     }
+    },
+    "required": [
+     "pr_number"
+    ]
+   }
+  },
+  {
+   "name": "get_pr_diff",
+   "description": "Get raw diff of a PR",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "pr_number": {
+      "type": "number"
+     }
+    },
+    "required": [
+     "pr_number"
+    ]
+   }
+  },
+  {
+   "name": "get_check_runs",
+   "description": "Get CI check runs for a commit",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "sha": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "sha"
+    ]
+   }
+  },
+  {
+   "name": "get_ci_run_log",
+   "description": "Get failed CI job info",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "run_id": {
+      "type": "number"
+     }
+    },
+    "required": [
+     "run_id"
+    ]
+   }
+  },
+  {
+   "name": "list_discussions",
+   "description": "List recent Discussions",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "max_results": {
+      "type": "number"
+     }
+    },
+    "required": []
+   }
+  },
+  {
+   "name": "read_discussion",
+   "description": "Read a Discussion with comments",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "discussion_number": {
+      "type": "number"
+     }
+    },
+    "required": [
+     "discussion_number"
+    ]
+   }
+  },
+  {
+   "name": "comment_on_discussion",
+   "description": "Reply to a Discussion",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "discussion_id": {
+      "type": "string"
+     },
+     "body": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "discussion_id",
+     "body"
+    ]
+   }
+  },
+  {
+   "name": "add_labels",
+   "description": "Add labels to an issue (does not remove existing labels). Pass an array of label names.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "issue_number": {
+      "type": "number"
+     },
+     "labels": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     }
+    },
+    "required": [
+     "issue_number",
+     "labels"
+    ]
+   }
+  },
+  {
+   "name": "remove_label",
+   "description": "Remove a single label from an issue",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "issue_number": {
+      "type": "number"
+     },
+     "label": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "issue_number",
+     "label"
+    ]
+   }
+  },
+  {
+   "name": "close_issue",
+   "description": "Close an issue. state_reason is \"completed\" (default) or \"not_planned\".",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "issue_number": {
+      "type": "number"
+     },
+     "state_reason": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "issue_number"
+    ]
+   }
+  }
+ ]
+}

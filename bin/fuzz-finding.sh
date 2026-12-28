@@ -50,13 +50,6 @@ mkdir -p "$ART" "$CORP"
 trap 'rm -rf "$BUILD"' EXIT
 [ -f "$SEED" ] && cp "$SEED" "$CORP/" 2>/dev/null || true
 
-cat > "$BUILD/stubs.cpp" <<'CPP'
-#include "core/CtyDatParser.h"
-namespace AetherSDR {
-QString CtyDatParser::resolvePrimaryPrefix(const QString&) const { return {}; }
-}
-CPP
-
 ln -s "$(cd "$REPO" && pwd)" "$BUILD/target"
 (cd "$BUILD" && "$MOC" -Itarget/src target/src/core/AdifParser.h -o moc_AdifParser.cpp) 2>"$BUILD/moc.err" \
   || { echo "moc failed:"; cat "$BUILD/moc.err"; exit 3; }
@@ -66,7 +59,7 @@ BIN="$BUILD/fuzz_bin"
 
 echo "== building libFuzzer target ($FILE) under fuzzer+ASan+UBSan =="
 if ! validator_build "$(basename "$BIN")" "$LLVM_CXX" "-std=c++20 $SAN -Itarget/src ${QT_INC[*]}" \
-      "target/$FILE" moc_AdifParser.cpp stubs.cpp "$(realpath "$HARNESS")"; then
+      "target/$FILE" moc_AdifParser.cpp target/src/core/CtyDatParser.cpp "$(realpath "$HARNESS")"; then
   echo "BUILD FAILED:"; tail -30 "$BUILD/build.err"; exit 3
 fi
 echo "  built: $BIN"

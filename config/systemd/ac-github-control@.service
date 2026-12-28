@@ -26,7 +26,8 @@ PrivateTmp=yes
 PrivateDevices=yes
 ProtectHome=yes
 ProtectSystem=strict
-ProtectProc=invisible
+# The log names the caller's unit, read from /proc.
+ProtectProc=default
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 ProtectKernelTunables=yes
