@@ -4454,7 +4454,6 @@ def deploy_watch():
 # ── Admin console (/admin) ──────────────────────────────────────────────
 # Lists the open PRs and starts special reviews. All of it needs a passkey
 # sign-in, checked by the dispatcher; each review then takes the passkey again.
-# People see and can review only the PRs they wrote.
 # Sign-ins are kept in memory only, so a dashboard restart ends them.
 ADMIN_COOKIE = '__Host-ac_admin'
 ADMIN_SESSION_SECONDS = 12 * 3600
@@ -4463,14 +4462,14 @@ _admin_sessions = {}
 _admin_sessions_lock = threading.Lock()
 
 
-def admin_sign_in(login, now=None):
-    """Start a session for a GitHub login and return the Set-Cookie value for it."""
+def admin_sign_in(now=None):
+    """Start a session and return the Set-Cookie value for it."""
     import secrets
     now, token = now or time.time(), secrets.token_urlsafe(32)
     with _admin_sessions_lock:
-        for t in [t for t, (end, _) in _admin_sessions.items() if end <= now]:
+        for t in [t for t, end in _admin_sessions.items() if end <= now]:
             del _admin_sessions[t]
-        _admin_sessions[token] = (now + ADMIN_SESSION_SECONDS, login)
+        _admin_sessions[token] = now + ADMIN_SESSION_SECONDS
     return f'{ADMIN_COOKIE}={token}; Path=/; Max-Age={ADMIN_SESSION_SECONDS}; Secure; HttpOnly; SameSite=Strict'
 
 
@@ -4480,10 +4479,8 @@ def _admin_token(cookies):
 
 
 def admin_signed_in(cookies, now=None):
-    """The GitHub login of the session, or None."""
     with _admin_sessions_lock:
-        end, login = _admin_sessions.get(_admin_token(cookies), (0, None))
-    return login if end > (now or time.time()) else None
+        return _admin_sessions.get(_admin_token(cookies), 0) > (now or time.time())
 
 
 def admin_sign_out(cookies):
@@ -4564,23 +4561,12 @@ def special_review_state(number, now=None):
     return {**out, 'state': 'failed', 'message': 'The run ended without a result.'}
 
 
-def admin_prs(login):
+def admin_prs():
     with _admin_lock:
         if time.time() - _admin_cache['at'] > 30:
             _admin_cache.update(prs=_admin_fetch_prs(), at=time.time())
         prs = _admin_cache['prs']
-    return {'login': login, 'prs': [{**p, 'review': special_review_state(p['number'])} for p in prs
-                                    if p['author'].lower() == login.lower()]}
-
-
-def admin_owns(login, body):
-    """Whether a review request names an open PR that this login wrote."""
-    try:
-        request = json.loads(body)['request']
-        number = json.loads(base64.urlsafe_b64decode(request + '=' * (-len(request) % 4)))['pr']
-    except (ValueError, KeyError, TypeError):
-        return False
-    return any(p['number'] == number for p in admin_prs(login)['prs'])
+    return {'prs': [{**p, 'review': special_review_state(p['number'])} for p in prs]}
 
 
 def _record_special_review(request, payload):
@@ -4615,6 +4601,7 @@ PASSKEY_REPLIES = {
     'running': (409, 'A batch triage is already running.'),
     'refused': (403, 'The host did not accept this passkey. It may not be approved yet.'),
     'full': (429, 'Too many passkeys are waiting for approval. Try again in 15 minutes.'),
+    'signed-in': (200, 'Signed in.'),
     'no-token': (503, "The reviewer account's token is not stored on the host yet."),
 }
 REVIEW_REPLIES = {'queued': (202, 'Review started.'), 'running': (409, 'A review of this PR is already running.')}
@@ -4654,10 +4641,6 @@ def passkey_request(path, body):
         word, *rest = send(f'{job} {payload}' if fields else job).split(' ')
         if word == 'challenge' and rest:
             return 200, {'challenge': rest[0], 'ids': rest[1:]}
-        if word == 'signed-in' and rest:
-            return 200, {'message': 'Signed in.', 'login': rest[0]}
-        if word == 'unlinked' and rest:
-            return 403, {'message': f'This passkey is not linked to a GitHub login yet. Its ID is {rest[0]}.'}
         if word == 'code' and rest:
             return 200, {'code': rest[0]}
         replies = {**PASSKEY_REPLIES, **REVIEW_REPLIES} if job == 'special-review' else PASSKEY_REPLIES
@@ -12434,9 +12417,8 @@ class H(BaseHTTPRequestHandler):
                 ('Cache-Control', 'no-store'), ('Content-Security-Policy', "frame-ancestors 'none'")))
         elif self.path == '/api/admin/prs':
             try:
-                login = admin_signed_in(self.headers.get('Cookie'))
-                if login:
-                    status, reply = 200, admin_prs(login)
+                if admin_signed_in(self.headers.get('Cookie')):
+                    status, reply = 200, admin_prs()
                 else:
                     status, reply = 401, {'message': 'Sign in with your passkey.'}
             except Exception as _e:
@@ -14604,28 +14586,16 @@ a{{color:#0a6aba}}
                 ('Set-Cookie', admin_sign_out(self.headers.get('Cookie'))),))
         elif self.path in PASSKEY_REQUESTS:
             length, headers = self.headers.get('Content-Length', ''), ()
-            login = admin_signed_in(self.headers.get('Cookie')) if self.path in ADMIN_ONLY else None
-            if self.path in ADMIN_ONLY and not login:
+            if self.path in ADMIN_ONLY and not admin_signed_in(self.headers.get('Cookie')):
                 status, reply = 401, {'message': 'Sign in with your passkey.'}
             elif not (self.headers.get('Content-Type') or '').startswith('application/json'):
                 status, reply = 415, {'message': 'Send JSON.'}
             elif not re.fullmatch(r'[0-9]{1,4}', length) or int(length) > 5000:
                 status, reply = 413, {'message': 'Request too large.'}
             else:
-                body = self.rfile.read(int(length))
-                try:
-                    allowed = not login or admin_owns(login, body)
-                except Exception as _e:
-                    _log_exc('admin.owns', _e)
-                    allowed = None
-                if allowed is None:
-                    status, reply = 502, {'message': 'GitHub did not answer. Try again shortly.'}
-                elif not allowed:
-                    status, reply = 403, {'message': 'You can only start a review of your own open PRs.'}
-                else:
-                    status, reply = passkey_request(self.path, body)
+                status, reply = passkey_request(self.path, self.rfile.read(int(length)))
             if status == 200 and self.path == '/api/admin-login':
-                headers = (('Set-Cookie', admin_sign_in(reply['login'])), ('Cache-Control', 'no-store'))
+                headers = (('Set-Cookie', admin_sign_in()), ('Cache-Control', 'no-store'))
             if status == 202 and self.path == '/api/batch-triage':
                 with lock:
                     append_event({'time': now_utc_iso(), 'type': 'WEBHOOK', 'uid': 0, 'binary': 'trigger',
