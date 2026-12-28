@@ -7,12 +7,19 @@
 Without the socket, the command is started in place. Ending the client ends the
 service and everything Claude started in it; the client returns after that.
 
+Started in a worktree, Claude gets a repository of its own at the same path. Its
+commits come back as a git bundle and the rest of its changes as a patch, and the
+client puts both into the worktree.
+
 The caller sends one line of JSON. The answer is a series of frames: a type
-('o' output, 'e' error output, 'x' exit code), a length and that many bytes.
+('o' output, 'e' error output, 'h' last commit, 'b' bundle, 'p' patch, 'x' exit
+code), a length and that many bytes.
 """
+import base64
 import json
 import os
 import selectors
+import shutil
 import signal
 import socket
 import struct
@@ -28,8 +35,77 @@ VARIABLES = {'HOME', 'PATH', 'HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'GIT_TERMI
 PREFIXES = ('OTEL_', 'CLAUDE_CODE_', 'GIT_AUTHOR_', 'GIT_COMMITTER_')
 MAX_REQUEST = 16 * 1024 * 1024
 MAX_FRAME = 1024 * 1024
-STOP_SECONDS = 4   # run-agent.sh kills the client after five
+MAX_WORK = 256 * 1024 * 1024
+STOP_SECONDS = 4
 HEAD = struct.Struct('>cI')
+# The callers' worktrees, which the service sees read-only (ac-claude@.service).
+WORKTREES_VIEW = os.environ.get('AC_CLAUDE_WORKTREES_VIEW', '/run/ac-worktrees')
+GIT = ['git', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'gc.auto=0']
+
+
+def git(repo, *args, **kw):
+    """Run git in a repository and return what it prints, as bytes."""
+    return subprocess.run([*GIT, '-C', repo, *args], stdout=subprocess.PIPE, check=True, timeout=120, **kw).stdout
+
+
+def uncommitted(repo):
+    """Changes since the last commit, new files included, as a patch. The index stays as it is."""
+    index = git(repo, 'rev-parse', '--path-format=absolute', '--git-path', 'index').decode().strip()
+    with tempfile.TemporaryDirectory() as tmp:
+        env = {**os.environ, 'GIT_INDEX_FILE': tmp + '/index'}
+        if os.path.exists(index):
+            shutil.copy(index, env['GIT_INDEX_FILE'])
+        git(repo, 'add', '-A', env=env)
+        return git(repo, 'diff', '--cached', '--binary', '--no-ext-diff', '--no-textconv', 'HEAD', env=env)
+
+
+def apply_patch(repo, patch):
+    if patch:
+        git(repo, 'apply', '--binary', '--whitespace=nowarn', '-', input=patch)
+
+
+def describe(worktree):
+    """What the service needs to build Claude's repository."""
+    def line(*args):
+        return git(worktree, *args).decode().strip()
+    return {'source': line('rev-parse', '--path-format=absolute', '--git-common-dir'), 'commit': line('rev-parse', 'HEAD'),
+            'branch': line('branch', '--show-current'), 'main': line('rev-parse', 'refs/heads/main'),
+            'patch': base64.b64encode(uncommitted(worktree)).decode()}
+
+
+def build(path, r):
+    """Claude's repository: its own files and settings, and the objects of the source."""
+    os.mkdir(path)
+    git(path, 'init', '-q')
+    with open(path + '/.git/objects/info/alternates', 'w') as f:
+        f.write(r['source'] + '/objects\n')
+    if os.path.exists(r['source'] + '/shallow'):
+        shutil.copy(r['source'] + '/shallow', path + '/.git/shallow')
+    git(path, 'update-ref', 'refs/heads/main', r['main'])
+    git(path, 'update-ref', 'refs/remotes/origin/main', r['main'])
+    git(path, 'checkout', '-q', *(['-B', r['branch']] if r['branch'] else ['--detach']), r['commit'])
+    apply_patch(path, base64.b64decode(r['patch']))
+
+
+def take(worktree, main, work):
+    """Put what Claude did into the worktree. The commits must build on main."""
+    head = work['h'].decode()
+    if len(head) != 40 or set(head) - set('0123456789abcdef'):
+        raise ValueError('not a commit')
+    ref = 'refs/ac/incoming/' + os.path.basename(worktree)
+    try:
+        if work['b']:
+            with tempfile.NamedTemporaryFile() as bundle:
+                bundle.write(work['b'])
+                bundle.flush()
+                git(worktree, '-c', 'fetch.fsckObjects=true', 'fetch', '-q', '--no-tags', '--no-write-fetch-head',
+                    bundle.name, '+HEAD:' + ref)
+        git(worktree, 'merge-base', '--is-ancestor', main, head)
+        git(worktree, 'reset', '-q', '--hard', head)
+        git(worktree, 'clean', '-fdq')
+        apply_patch(worktree, work['p'])
+    finally:
+        git(worktree, 'update-ref', '-d', ref)
 
 
 def for_claude(env):
@@ -44,6 +120,14 @@ def read_exactly(sock, size):
             raise EOFError
         data += chunk
     return data
+
+
+def worktrees():
+    if 'AC_WORKTREES' in os.environ:
+        return os.environ['AC_WORKTREES']
+    sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+    from ac_host import HOST
+    return HOST['AC_WORKTREES']
 
 
 def client(argv):
@@ -62,8 +146,11 @@ def client(argv):
             pass
     for signum in (signal.SIGTERM, signal.SIGINT):
         signal.signal(signum, stop)
-    request = {'argv': argv, 'cwd': os.getcwd(), 'env': for_claude(os.environ), 'input': sys.stdin.read()}
-    code = None
+    cwd, code = os.getcwd(), None
+    request = {'argv': argv, 'cwd': cwd, 'env': for_claude(os.environ), 'input': sys.stdin.read()}
+    work = {'h': b'', 'b': b'', 'p': b''}
+    if os.path.dirname(cwd) == os.path.realpath(worktrees()):
+        request['copy'] = describe(cwd)
     try:
         sock.sendall(json.dumps(request).encode() + b'\n')
         while True:
@@ -74,18 +161,29 @@ def client(argv):
             if kind == b'x':
                 code = int(data)
                 break
+            if kind.decode() in work:
+                work[kind.decode()] += data
+                if sum(map(len, work.values())) > MAX_WORK:
+                    raise ValueError('too many changes')
+                continue
             out = sys.stderr.buffer if kind == b'e' else sys.stdout.buffer
             out.write(data)
             out.flush()
     except (EOFError, OSError, ValueError) as e:
         if not stopped:
             print(f"claude-run: Claude's service ended without a result ({type(e).__name__})", file=sys.stderr)
+    if 'copy' in request and code is not None:
+        try:
+            take(cwd, request['copy']['main'], work)
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
+            print(f"claude-run: Claude's changes could not be taken over: {e}", file=sys.stderr)
+            code = code or 1
     return stopped[0] if stopped else 1 if code is None else code
 
 
 class Service:
     def __init__(self, sock):
-        self.sock, self.child, self.code = sock, None, None
+        self.sock, self.child, self.code, self.copy = sock, None, None, None
 
     def send(self, kind, data):
         self.sock.sendall(HEAD.pack(kind, len(data)) + data)
@@ -138,6 +236,10 @@ class Service:
 
     def run(self):
         r = self.request()
+        self.show_worktrees(r['cwd'])
+        if 'copy' in r:
+            build(r['cwd'], r['copy'])
+            self.copy = r
         given = tempfile.TemporaryFile()
         given.write(r['input'].encode(errors='surrogateescape'))
         given.seek(0)
@@ -161,6 +263,29 @@ class Service:
             while self.forward(fd, kind):
                 pass
 
+    @staticmethod
+    def show_worktrees(cwd):
+        """The callers' worktrees at their usual paths, next to Claude's own."""
+        if os.path.isdir(WORKTREES_VIEW):
+            for name in os.listdir(WORKTREES_VIEW):
+                path = os.path.join(os.environ['AC_WORKTREES'], name)
+                if path != cwd:
+                    os.symlink(os.path.join(WORKTREES_VIEW, name), path)
+
+    def send_work(self):
+        """Claude's commits and its other changes."""
+        path, main = self.copy['cwd'], self.copy['copy']['main']
+        head = git(path, 'rev-parse', 'HEAD').strip()
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = b''
+            if git(path, 'rev-list', '-1', 'HEAD', '^' + main):
+                git(path, 'bundle', 'create', '-q', tmp + '/work', 'HEAD', '^' + main)
+                with open(tmp + '/work', 'rb') as f:
+                    bundle = f.read()
+        for kind, data in ((b'h', head), (b'b', bundle), (b'p', uncommitted(path))):
+            for start in range(0, len(data), MAX_FRAME):
+                self.send(kind, data[start:start + MAX_FRAME])
+
     def forward(self, fd, kind):
         """Pass on one piece of output; False when there is none."""
         try:
@@ -177,10 +302,15 @@ def serve():
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     try:
         service.run()
-    except (OSError, ValueError, KeyError, TypeError, IndexError) as e:
+    except (OSError, ValueError, KeyError, TypeError, IndexError, subprocess.SubprocessError) as e:
         print(f'claude-run: {type(e).__name__}: {e}', file=sys.stderr)
     finally:
         service.stop()
+        if service.copy:
+            try:
+                service.send_work()
+            except (OSError, subprocess.SubprocessError) as e:
+                print(f'claude-run: no changes returned: {type(e).__name__}: {e}', file=sys.stderr)
         try:
             service.send(b'x', str(1 if service.code is None else service.code).encode())
         except OSError:

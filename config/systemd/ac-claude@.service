@@ -20,19 +20,28 @@ Environment=CCACHE_DIR=/home/aetherclaude/.cache/ccache CCACHE_MAXSIZE=20G CCACH
 Environment="MAKEFLAGS=-j --jobserver-auth=fifo:/run/ac-jobserver/fifo"
 SupplementaryGroups=acjobs
 Environment=CODEGRAPH_DB=/srv/aetherclaude/graph/codegraph.db EVENTS_DB=/srv/aetherclaude/data/events.db AETHERSDR_ROOT=/srv/aetherclaude/workspace/AetherSDR
+Environment=AC_WORKTREES=/srv/aetherclaude/worktrees
 ExecStart=/usr/bin/python3 -I /srv/aetherclaude/repo/bin/claude-run serve
+# What a session that broke off had written is kept for a week (aetherclaude.tmpfiles).
+# The folder itself is in use until the unit is gone, so a later run removes it.
+ExecStopPost=+/usr/bin/bash -c '[ "$SERVICE_RESULT" != success ] || find /var/lib/ac-claude/%i -xdev -mindepth 1 -delete; find /var/lib/ac-claude -mindepth 1 -maxdepth 1 -empty -mmin +10 -delete'
 TimeoutStopSec=10
 RuntimeMaxSec=8h
 MemoryMax=32G
 TasksMax=512
 UMask=0077
+# Claude's own worktrees, for this run only. The callers' are read-only.
+StateDirectory=ac-claude/%i
+StateDirectoryMode=0700
+BindPaths=/var/lib/ac-claude/%i:/srv/aetherclaude/worktrees
+BindReadOnlyPaths=/srv/aetherclaude/worktrees:/run/ac-worktrees
 # Its own process list: Claude sees, and can stop, only what it started.
 PrivatePIDs=yes
 PrivateTmp=yes
 PrivateDevices=yes
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=/home/aetherclaude /srv/aetherclaude/data /srv/aetherclaude/logs /srv/aetherclaude/worktrees /srv/aetherclaude/workspace /run/aetherclaude
+ReadWritePaths=/home/aetherclaude /srv/aetherclaude/data /srv/aetherclaude/logs /run/aetherclaude
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
