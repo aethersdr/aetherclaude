@@ -5,7 +5,7 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/ac-host.sh"
 
 # A service that was given the key signs with it; everything else asks that service.
-if [ ! -f "${CREDENTIALS_DIRECTORY:-}/app-key" ] && [ -S "${AC_GITHUB_CONTROL:-/run/ac-github-control.sock}" ]; then
+if [ ! -f "${CREDENTIALS_DIRECTORY:-}/app-key" ]; then
     exec python3 "$(dirname "${BASH_SOURCE[0]}")/github_control.py" token "$@"
 fi
 
@@ -26,11 +26,7 @@ if [ -z "$PY" ]; then
     echo "github-app-token: no python3 with the cryptography module" >&2
     exit 1
 fi
-# A service with its own account gets both files from systemd.
-ENV_FILE=$AC_HOME/.env KEY_FILE=$AC_HOME/.github-app-key.pem
-if [ -f "${CREDENTIALS_DIRECTORY:-}/app-key" ]; then
-    ENV_FILE=$CREDENTIALS_DIRECTORY/env KEY_FILE=$CREDENTIALS_DIRECTORY/app-key
-fi
+ENV_FILE=$CREDENTIALS_DIRECTORY/env KEY_FILE=$CREDENTIALS_DIRECTORY/app-key
 exec "$PY" -c "
 import json, time, sys, os, urllib.request, urllib.error
 

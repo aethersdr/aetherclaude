@@ -6,8 +6,8 @@ CollectMode=inactive-or-failed
 
 [Service]
 User=acgithub
-LoadCredential=app-key:/home/aetherclaude/.github-app-key.pem
-LoadCredential=env:/home/aetherclaude/.env
+LoadCredential=app-key:/etc/aetherclaude/app-key.pem
+LoadCredential=env:/etc/aetherclaude/app.env
 StandardInput=socket
 StandardOutput=socket
 StandardError=journal

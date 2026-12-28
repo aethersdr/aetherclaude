@@ -26,7 +26,6 @@ if (( BASH_VERSINFO[0] < 4 )); then
 fi
 export HOME="$AC_HOME"
 export PATH="$AC_BIN:${TOOL_BASH%/*}:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-[ ! -r "$AC_HOME/.env" ] || source "$AC_HOME/.env"
 
 REPO=aethersdr/AetherSDR
 WORKSPACE=$AC_WORKSPACE
@@ -301,7 +300,6 @@ while IFS= read -r issue; do
         -e 's/ghp_[A-Za-z0-9_.-]\{30,\}/ghp_***/g' \
         -e 's/github_pat_[A-Za-z0-9_]\{20,\}/github_pat_***/g' \
         -e 's/sk-ant-[A-Za-z0-9_-]\{20,\}/sk-ant-***/g' \
-        -e "s/${WEBHOOK_SECRET:-NEVERMATCH}/WEBHOOK_SECRET_***/g" \
         "$triage_log" 2>/dev/null || true
 
     processed=$((processed + 1))
@@ -317,7 +315,6 @@ find "$HOME/.claude/projects" -name "*.jsonl" 2>/dev/null | while IFS= read -r f
         -e 's/ghp_[A-Za-z0-9_.-]\{30,\}/ghp_***/g' \
         -e 's/github_pat_[A-Za-z0-9_]\{20,\}/github_pat_***/g' \
         -e 's/sk-ant-[A-Za-z0-9_-]\{20,\}/sk-ant-***/g' \
-        -e "s/${WEBHOOK_SECRET:-NEVERMATCH}/WEBHOOK_SECRET_***/g" \
         "$f" 2>/dev/null
 done
 

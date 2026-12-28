@@ -2,15 +2,15 @@
 Description=AetherClaude dashboard
 RequiresMountsFor=/srv/aetherclaude
 Requires=ac-firewall.service tinyproxy.service ac-dashboard-files.service
-After=ac-firewall.service tinyproxy.service ac-dashboard-files.service network.target
+Wants=ac-github-control.socket
+After=ac-github-control.socket ac-firewall.service tinyproxy.service ac-dashboard-files.service network.target
 
 [Service]
 User=acdash
 Group=acdash
-# For the proxy's log and the dispatcher's socket.
+# For the proxy's log and the dispatcher's and GitHub service's sockets.
 SupplementaryGroups=aetherclaude
-LoadCredential=env:/home/aetherclaude/.env
-LoadCredential=app-key:/home/aetherclaude/.github-app-key.pem
+LoadCredential=env:/etc/aetherclaude/app.env
 Environment=HOME=/home/aetherclaude
 WorkingDirectory=/srv/aetherclaude/repo
 Environment=AC_SHADOW=1

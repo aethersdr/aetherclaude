@@ -10,7 +10,6 @@ export PATH="$AC_BIN:$AC_HOME/.local/bin:/usr/local/bin:/usr/bin"
 export HOME="$AC_HOME"
 export NO_PROXY="localhost,127.0.0.1"
 
-[ ! -r "$AC_HOME/.env" ] || source "$AC_HOME/.env"
 
 WORKSPACE="$AC_WORKSPACE"
 LOGDIR="$AC_LOGS"
