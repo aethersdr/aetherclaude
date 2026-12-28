@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 import unittest
 
 from test_dashboard_account import load
@@ -76,6 +77,76 @@ class Switch(unittest.TestCase):
     def test_the_account_number_is_the_recorded_one(self):
         uid = (SRC / 'acorch.sysusers').read_text().split()[2]
         self.assertEqual((ROOT / 'config/tetragon/export-allowlist').read_text().count(f'== {uid}u'), 4)
+
+
+STAND_IN = '''#!/bin/bash
+me=$(basename "$0"); echo "$me $*" >> "$LOG"
+[ -z "$FAIL" ] || [[ "$me $*" != $FAIL ]] || exit 1
+on() { [ -e "$AC_ETC/systemd/system/$1.d/50-orchestrator-account.conf" ]; }
+case "$me $*" in
+    "id -u") echo 0 ;;
+    "id -u acorch") echo 952 ;;
+    *list-units*.timer*) echo "ac-deploy.timer loaded active" ;;
+    "systemctl show "*)
+        unit=${2/@x./@.}; set -- $(grep "^$unit " "$UNITS")
+        on "$unit" && [ "$2" = orchestrator.conf ] && echo acorch || echo aetherclaude ;;
+    systemd-run*ac-github.sock*) ;;
+    systemd-run*) on ac-run@.service && exit 1 ;;
+esac
+exit 0
+'''
+
+
+class Script(unittest.TestCase):
+    """The order of the steps, and the undo, with stand-ins for every command that changes the host."""
+
+    def run_it(self, what, fail=''):
+        self.assertIn('etc=${AC_ETC:-/etc}\n', (ROOT / 'scripts/orchestrator-account.sh').read_text())   # or it would write to /etc
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        tmp = Path(tmp.name)
+        (tmp / 'bin').mkdir()
+        self.etc = tmp / 'etc'
+        (self.etc / 'systemd/system/ac-dashboard.service.d').mkdir(parents=True)
+        (self.etc / 'systemd/system/ac-dashboard.service.d/production.conf').write_text('kept')
+        for name in ('systemctl', 'systemd-run', 'systemd-sysusers', 'chown', 'find', 'id', 'sleep'):
+            (tmp / 'bin' / name).write_text(STAND_IN)
+            (tmp / 'bin' / name).chmod(0o755)
+        env = {'PATH': f'{tmp}/bin:{os.environ["PATH"]}', 'LOG': str(tmp / 'log'), 'AC_ETC': str(self.etc), 'FAIL': fail,
+               'UNITS': str(SRC / 'units'), 'WAIT': '0'}
+        run = subprocess.run(['bash', str(ROOT / 'scripts/orchestrator-account.sh'), what], env=env, capture_output=True, text=True, timeout=60)
+        self.log = [l for l in (tmp / 'log').read_text().splitlines() if not l.startswith(('id', 'systemctl show', 'systemctl list'))]
+        self.settings = sorted(str(p.relative_to(self.etc / 'systemd/system')) for p in self.etc.rglob('*orchestrator*') if p.is_file())
+        return run
+
+    def step(self, start):
+        return next(i for i, l in enumerate(self.log) if l.startswith(start))
+
+    def test_on(self):
+        run = self.run_it('on')
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn('runs as acorch', run.stdout)
+        self.assertEqual(len(self.settings), len(SETTINGS) + 1)
+        order = [self.step(s) for s in ('systemctl stop ac-dispatch.socket ac-deploy.timer', 'systemctl stop ac-claude.socket',
+                                        'systemd-sysusers', 'chown -Rh --from=aetherclaude:aetherclaude acorch:acorch',
+                                        'systemctl daemon-reload', 'systemctl start ac-dashboard-files.service', 'systemctl start ac-deploy.timer')]
+        self.assertEqual(order, sorted(order))
+
+    def test_every_failure_is_undone(self):
+        for fail in ('systemd-sysusers *', 'chown *aetherclaude acorch:acorch*', 'systemd-run*ac-github.sock*'):
+            run = self.run_it('on', fail)
+            self.assertEqual(run.returncode, 1, fail)
+            self.assertIn('undoing', run.stdout)
+            self.assertNotIn('UNDO FAILED', run.stdout)
+            self.assertEqual(self.settings, [], fail)
+            self.assertEqual((self.etc / 'systemd/system/ac-dashboard.service.d/production.conf').read_text(), 'kept')
+            self.assertTrue(self.step('chown -Rh --from=acorch:acorch aetherclaude:aetherclaude') < len(self.log) - 1)
+            self.assertEqual(self.log[-1], 'systemctl start ac-deploy.timer')
+
+    def test_off(self):
+        run = self.run_it('off')
+        self.assertEqual((run.returncode, self.settings), (0, []), run.stdout + run.stderr)
+        self.assertEqual(run.stdout.count('the orchestrator runs as aetherclaude'), 1)
 
 
 if __name__ == '__main__':

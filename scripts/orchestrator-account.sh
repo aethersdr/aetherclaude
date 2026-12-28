@@ -9,11 +9,12 @@ set -euo pipefail
 [ "$(id -u)" = 0 ] || { echo 'run as root' >&2; exit 2; }
 repo=$(dirname "$(dirname "$(realpath "${BASH_SOURCE[0]}")")")
 src=$repo/config/orchestrator-account
-units=/etc/systemd/system
+etc=${AC_ETC:-/etc}
+units=$etc/systemd/system
 name=50-orchestrator-account.conf
 agent=aetherclaude account=acorch
 folders=(/srv/aetherclaude/state /srv/aetherclaude/workspace /srv/aetherclaude/worktrees /srv/aetherclaude/checks/in)
-jobs=('ac-run@*' 'ac-claude@*' 'ac-task@*' 'ac-pr-check@*' ac-break-finder.service ac-dc-rotate.service ac-deploy.service)
+jobs=('ac-run@*' 'ac-claude@*' 'ac-task@*' 'ac-pr-check@*' 'ac-review-post@*' ac-break-finder.service ac-dc-rotate.service ac-deploy.service)
 WAIT=${WAIT:-3600}
 
 say() { echo "$(date +%T) $*"; }
@@ -36,11 +37,13 @@ pause() {
     systemctl stop ac-claude.socket ac-github-control.socket ac-dashboard.service ac-dashboard-files.service ac-dc-gateway.service
 }
 
+# The next functions run inside "if" and "||", where set -e has no effect: each
+# step says itself that it failed.
 resume() {
-    systemctl daemon-reload
-    systemctl start ac-dashboard-files.service ac-dc-gateway.service ac-github-control.socket ac-claude.socket ac-dispatch.socket ac-dashboard.service
-    systemctl restart ac-proc-bridge.service
-    systemctl start $timers
+    systemctl daemon-reload || return 1
+    systemctl start ac-dashboard-files.service ac-dc-gateway.service ac-github-control.socket ac-claude.socket ac-dispatch.socket ac-dashboard.service || return 1
+    systemctl restart ac-proc-bridge.service || return 1
+    systemctl start $timers || return 1
     say 'running again'
 }
 
@@ -49,13 +52,14 @@ own() {  # own FROM TO
 }
 
 put_on() {
-    install -m 644 "$src/acorch.sysusers" /etc/sysusers.d/acorch.conf
-    systemd-sysusers /etc/sysusers.d/acorch.conf
-    own "$agent" "$account"
-    install -m 644 "$src/ac-orchestrator-files.service" "$units/"
-    settings | while read -r unit file; do
-        install -D -m 644 "$src/$file" "$units/$unit.d/$name"
-    done
+    install -D -m 644 "$src/acorch.sysusers" "$etc/sysusers.d/acorch.conf" || return 1
+    systemd-sysusers "$etc/sysusers.d/acorch.conf" || return 1
+    [ "$(id -u "$account")" = "$(awk '{print $3}' "$src/acorch.sysusers")" ] || { say "$account has another number"; return 1; }
+    own "$agent" "$account" || return 1
+    install -m 644 "$src/ac-orchestrator-files.service" "$units/" || return 1
+    while read -r unit file; do
+        install -D -m 644 "$src/$file" "$units/$unit.d/$name" || return 1
+    done < <(settings)
 }
 
 take_off() {
@@ -65,7 +69,7 @@ take_off() {
     done
     systemctl stop ac-orchestrator-files.service 2>/dev/null || true
     rm -f "$units/ac-orchestrator-files.service"
-    own "$account" "$agent"
+    ! id -u "$account" >/dev/null 2>&1 || own "$account" "$agent"
 }
 
 as_agent() { systemd-run -q --wait --pipe --collect -p User="$agent" -p PrivateTmp=yes "$@" < /dev/null; }
@@ -100,16 +104,18 @@ check() {
 case "${1:-}" in
     on)
         pause || exit 1
-        if (put_on) && resume && sleep 5 && check; then
+        if put_on && resume && sleep 5 && check; then
             say "the orchestrator runs as $account"
         else
             say 'undoing'
             systemctl stop ac-dispatch.socket ac-claude.socket ac-github-control.socket ac-dashboard.service ac-dashboard-files.service ac-dc-gateway.service $timers || true
-            take_off
-            resume
+            take_off && resume || say 'UNDO FAILED: look at the messages above'
             exit 1
         fi ;;
-    off) pause || exit 1; take_off; resume; say "the orchestrator runs as $agent" ;;
+    off)
+        pause || exit 1
+        take_off && resume || { say 'FAILED: look at the messages above'; exit 1; }
+        say "the orchestrator runs as $agent" ;;
     check) check ;;
     *) sed -n '2,8s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac
