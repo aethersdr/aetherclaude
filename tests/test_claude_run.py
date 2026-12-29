@@ -66,6 +66,7 @@ class ClaudeRun(unittest.TestCase):
         direct = self.run_it('-p', prompt, given='input')
         self.listen()
         served = self.run_it('-p', prompt, given='input')
+        self.assertEqual(self.run_it('-p', given='é' * 200000).stdout.count('é'), 200000)
         self.assertEqual((served.returncode, served.stdout, served.stderr), (direct.returncode, direct.stdout, direct.stderr))
         self.assertEqual(served.returncode, 7)
         self.assertIn('|trace|agent|2|two\nlines é $HOME', served.stdout)
@@ -158,7 +159,8 @@ class ClaudeRun(unittest.TestCase):
     def test_every_caller_goes_through_it(self):
         for name in ('run-agent.sh', 'batch-triage.sh'):
             text = re.sub(r'^\s*#.*', '', (ROOT / 'bin' / name).read_text(), flags=re.M)
-            self.assertEqual(re.findall(r'(\S+) claude -p "\$prompt"', text), ['"$AC_BIN/claude-run"'], name)
+            self.assertEqual(re.findall(r'(\S+) claude -p(?= )', text), ['"$AC_BIN/claude-run"'], name)
+            self.assertEqual(len(re.findall(r'<<<"\$prompt"', text)), 1, name)   # an argument may only have 128 KB
 
     def test_unit(self):
         unit = (UNITS / 'ac-claude@.service').read_text()

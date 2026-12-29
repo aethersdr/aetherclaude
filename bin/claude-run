@@ -181,7 +181,8 @@ def client(argv):
     for signum in (signal.SIGTERM, signal.SIGINT):
         signal.signal(signum, stop)
     cwd, code = os.getcwd(), None
-    request = {'argv': argv, 'cwd': cwd, 'env': for_claude(os.environ), 'input': sys.stdin.read()}
+    request = {'argv': argv, 'cwd': cwd, 'env': for_claude(os.environ),
+               'input': sys.stdin.buffer.read().decode(errors='surrogateescape')}
     work = {'h': b'', 'b': b'', 'p': b''}
     if os.path.dirname(cwd) == os.path.realpath(worktrees()):
         request['copy'] = describe(cwd)
