@@ -90,7 +90,7 @@ case "$me $*" in
     "systemctl show "*)
         unit=${2/@x./@.}; set -- $(grep "^$unit " "$UNITS")
         on "$unit" && [ "$2" = orchestrator.conf ] && echo acorch || echo aetherclaude ;;
-    systemd-run*ac-github.sock*) ;;
+    systemd-run*ac-github.sock*|systemd-run*"test -r "*) ;;
     systemd-run*) on ac-run@.service && exit 1 ;;
 esac
 exit 0
@@ -109,7 +109,7 @@ class Script(unittest.TestCase):
         self.etc = tmp / 'etc'
         (self.etc / 'systemd/system/ac-dashboard.service.d').mkdir(parents=True)
         (self.etc / 'systemd/system/ac-dashboard.service.d/production.conf').write_text('kept')
-        for name in ('systemctl', 'systemd-run', 'systemd-sysusers', 'chown', 'find', 'id', 'sleep'):
+        for name in ('systemctl', 'systemd-run', 'systemd-sysusers', 'chown', 'chmod', 'find', 'id', 'sleep'):
             (tmp / 'bin' / name).write_text(STAND_IN)
             (tmp / 'bin' / name).chmod(0o755)
         env = {'PATH': f'{tmp}/bin:{os.environ["PATH"]}', 'LOG': str(tmp / 'log'), 'AC_ETC': str(self.etc), 'FAIL': fail,
@@ -129,11 +129,13 @@ class Script(unittest.TestCase):
         self.assertEqual(len(self.settings), len(SETTINGS) + 1)
         order = [self.step(s) for s in ('systemctl stop ac-dispatch.socket ac-deploy.timer', 'systemctl stop ac-claude.socket',
                                         'systemd-sysusers', 'chown -Rh --from=aetherclaude:aetherclaude acorch:acorch',
+                                        'chmod 711 /srv/aetherclaude/workspace',
                                         'systemctl daemon-reload', 'systemctl start ac-dashboard-files.service', 'systemctl start ac-deploy.timer')]
         self.assertEqual(order, sorted(order))
 
     def test_every_failure_is_undone(self):
-        for fail in ('systemd-sysusers *', 'chown *aetherclaude acorch:acorch*', 'systemd-run*ac-github.sock*'):
+        for fail in ('systemd-sysusers *', 'chown *aetherclaude acorch:acorch*', 'systemd-run*ac-github.sock*',
+                     'chmod *', 'systemd-run*test -r *'):
             run = self.run_it('on', fail)
             self.assertEqual(run.returncode, 1, fail)
             self.assertIn('undoing', run.stdout)
