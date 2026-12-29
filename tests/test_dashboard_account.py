@@ -38,6 +38,7 @@ class Unit(unittest.TestCase):
     def test_every_view_is_mounted_and_used(self):
         views = dict(re.findall(r'^view (\S+) \S+ (rw|ro)\b', MOUNTS, re.M))
         bound = {n: 'ro' if k else 'rw' for k, n in re.findall(r'^Bind(ReadOnly)?Paths=/run/ac-dashboard/([^:]+):', UNIT, re.M)}
+        self.assertEqual(bound.pop('state/reviews'), 'ro')   # inside the state folder
         self.assertEqual(views, bound)
         self.assertIn(',nosymfollow,', MOUNTS)
         served = {'/srv/aetherclaude/' + n for n in ('data', 'state', 'logs', 'graph', 'workspace/AetherSDR')}

@@ -4590,10 +4590,14 @@ def _json_file(path):
         return {}
 
 
+def _asked_review(number):
+    return _json_file(f'{AC_STATE}/review-requests/{number}.json') or _json_file(f'{AC_STATE}/reviews/{number}.json')
+
+
 def special_review_state(number, now=None):
     """What the console shows for a PR's last special review, or None."""
     base = f'{AC_STATE}/reviews/{number}'
-    asked = _json_file(base + '.json')
+    asked = _asked_review(number)
     if not asked:
         return None
     out = {k: asked.get(k) for k in ('sha', 'model', 'effort', 'merge', 'at', 'trace_id')}
@@ -4663,7 +4667,7 @@ def audit_text(d):
 def _audit_trace(d):
     if d.get('trace_id'):
         return d['trace_id']
-    asked = _json_file(f"{AC_STATE}/reviews/{d.get('pr')}.json") if d.get('id') else {}
+    asked = _asked_review(d.get('pr')) if d.get('id') else {}
     return asked.get('trace_id') if asked.get('id') == d.get('id') else None
 
 
@@ -4748,10 +4752,11 @@ def admin_audit(limit=200):
 
 
 def _record_special_review(request, payload):
-    """After the dispatcher accepted the passkey: what the waiting run reads."""
+    """After the dispatcher accepted the passkey: what the console shows, and the
+    trace the run waits for. What was approved, the run has from the dispatcher."""
     import hashlib, uuid
     asked = json.loads(base64.urlsafe_b64decode(request + '=' * (-len(request) % 4)))
-    number, folder = asked['pr'], f'{AC_STATE}/reviews'
+    number, folder = asked['pr'], f'{AC_STATE}/review-requests'
     os.makedirs(folder, mode=0o755, exist_ok=True)
     os.chmod(folder, 0o755)
     trace_id = str(uuid.uuid4())

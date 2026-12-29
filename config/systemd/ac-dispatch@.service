@@ -9,6 +9,10 @@ StandardError=journal
 RuntimeMaxSec=15
 StateDirectory=ac-dispatch
 StateDirectoryMode=0700
+# Special reviews that were approved, for their runs to read (bin/dispatch.py).
+RuntimeDirectory=ac-reviews
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
 LogsDirectory=ac-dispatch
 LogsDirectoryMode=0755
 ProtectHome=yes

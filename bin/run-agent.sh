@@ -685,7 +685,7 @@ log_galileo_run() {
     # Fire-and-forget; galileo-log-run.py swallows all errors internally.
     python3 "$AC_BIN/galileo-log-run.py" \
         --flow "$flow" --ref "$ref" --status "$status" \
-        --jsonl "${active_jsonl:-}" --log "$logfile" >/dev/null 2>&1 &
+        --jsonl "${active_jsonl:-}" --log "$LOGDIR/$base" >/dev/null 2>&1 &
 }
 
 run_claude() {
@@ -1504,6 +1504,12 @@ list_pr_files for the remainder before commenting on anything below this point]"
     commit_signatures=$(sanitize_input "$commit_signatures")
 
     local review_log="$LOGDIR/pr-review-${pr_number}-$(date +%Y%m%d-%H%M%S).log"
+    if [ -n "${SPECIAL_REVIEW:-}" ]; then
+        # The verdict is read from this file, so it stays in the run's own /tmp;
+        # special_review copies it to the logs.
+        review_log="$(mktemp -d)/${review_log##*/}"
+        SPECIAL_LOG="$review_log"
+    fi
 
     # Check out the PR HEAD (the proposed changes, not main) into a throwaway
     # worktree — shared by CodeGuard (feeds the review) and the Antares
@@ -1625,7 +1631,6 @@ list_pr_files for the remainder before commenting on anything below this point]"
         return 1
     }
     log "Reviewed PR #${pr_number}"
-    SPECIAL_LOG="$review_log"
     if [ -n "$cg_map" ] && [ -s "$cg_map" ]; then
         local cg_verdicts
         cg_verdicts=$("$TOOL_PYTHON" "$AC_BIN/codeguard-verdicts.py" harvest \
@@ -1671,6 +1676,7 @@ list_pr_files for the remainder before commenting on anything below this point]"
 # =====================================================================
 SPECIAL_FAILURE=""
 REVIEW_RESULTS="${REVIEW_RESULTS:-/var/lib/ac-review-post}"
+REVIEW_REQUESTS="${REVIEW_REQUESTS:-/run/ac-reviews}"   # written by bin/dispatch.py
 
 # Wait for the posting service, so that its outcome is part of this run.
 special_review_result() {  # special_review_result PR ID
@@ -1699,7 +1705,8 @@ special_review() {
     for _t in create_pr_review comment_on_issue comment_on_discussion create_pull_request add_labels remove_label close_issue; do
         REVIEW_DENY+=",mcp__aetherclaude-github__$_t"
     done
-    request="$dir/${number}.json"
+    request="$REVIEW_REQUESTS/${number}.json"
+    install -d -m 755 "$dir" || return 1
     SPECIAL_SHA=$(jq -r '.sha' "$request") && REVIEW_MODEL=$(jq -r '.model' "$request") \
         && REVIEW_EFFORT=$(jq -r '.effort' "$request") || return 1
     rm -f "$dir/${number}.verdict.json"
@@ -1709,7 +1716,9 @@ special_review() {
     pr=$(github_api GET "/repos/${REPO}/pulls/${number}" "$token")
     SPECIAL_ITEMS=$(echo "$token" | "$TOOL_PYTHON" "$AC_BIN/post_review.py" items "$number" "$dir/${number}.items.json" 2>>"$LOGDIR/orchestrator.log") \
         || { SPECIAL_FAILURE="${SPECIAL_ITEMS:-The open change requests could not be read.}"; return 1; }
-    review_single_pr "$number" "$(echo "$pr" | jq -r '.title')" "$(echo "$pr" | jq -r '.user.login')" "$token" || return 1
+    review_single_pr "$number" "$(echo "$pr" | jq -r '.title')" "$(echo "$pr" | jq -r '.user.login')" "$token" \
+        || { [ ! -f "$SPECIAL_LOG" ] || cp "$SPECIAL_LOG" "$LOGDIR/"; return 1; }
+    cp "$SPECIAL_LOG" "$LOGDIR/" || true
     SPECIAL_FAILURE=$("$TOOL_PYTHON" "$AC_BIN/post_review.py" submit "$request" "$SPECIAL_LOG" "$dir/${number}.items.json" \
         "$dir/${number}.verdict.json" "$LAST_CLAUDE_SESSION_ID" 2>>"$LOGDIR/orchestrator.log") || return 1
     "$TOOL_PYTHON" -c 'import sys; sys.path.insert(0, sys.argv[1]); from ac_request import request_job; request_job(sys.argv[2])' \
@@ -1726,7 +1735,7 @@ skill_special_review() {
     special_review "$1" && return 0
     log "Special review of PR #${LOCK_KEY#review-}: ERROR: ${SPECIAL_FAILURE:-Claude did not finish.}"
     record_action "${LOCK_KEY#review-}" "special_review" "failed" "error" "${SPECIAL_FAILURE:-Claude did not finish.}"
-    jq -n --arg id "$(jq -r '.id' "$file.json" 2>/dev/null || true)" --arg m "${SPECIAL_FAILURE:-Claude did not finish.}" \
+    jq -n --arg id "$(jq -r '.id' "$REVIEW_REQUESTS/${LOCK_KEY#review-}.json" 2>/dev/null || true)" --arg m "${SPECIAL_FAILURE:-Claude did not finish.}" \
         '{id: $id, message: $m}' > "$file.failed.json" || true
 }
 

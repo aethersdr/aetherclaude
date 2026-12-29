@@ -29,7 +29,10 @@ import sys
 import time
 
 STATE_DIR = Path('/var/lib/ac-dispatch')
+# What the run of a special review reads: only root writes here.
+RUN_DIR = Path('/run/ac-reviews')
 AUDIT_LOG = Path('/var/log/ac-dispatch/passkey.jsonl')
+DASHBOARD = 'acdash'
 REFUSAL_SECONDS = 60
 BATCH_UNIT = 'ac-task@batch-triage.service'
 RP_ID = 'dashboard.aethersdr.com'
@@ -62,10 +65,11 @@ def unit_for(key):
     raise ValueError('invalid job')
 
 
-def replace(path, text):
+def replace(path, text, mode=0o600):
     tmp = path.with_name(path.name + '.new')
     tmp.unlink(missing_ok=True)
     with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'w') as f:
+        os.fchmod(f.fileno(), mode)
         f.write(text)
     os.replace(tmp, path)
 
@@ -221,6 +225,7 @@ def start_review(review, payload, key, now):
     # Logged first: a grant never exists without its record.
     audit(now, 'review', key=key, **{k: v for k, v in grant.items() if k != 'at'})
     replace(folder / f"{review['pr']}.json", json.dumps(grant))
+    replace(RUN_DIR / f"{review['pr']}.json", json.dumps(grant), 0o644)
     start(unit)
     return 'queued'
 
@@ -229,9 +234,11 @@ def start(unit):
     subprocess.run(['/usr/bin/systemctl', '--no-block', 'start', unit], check=True, timeout=8)
 
 
-def handle(request, now):
+def handle(request, now, caller=''):
     """Start what the request names and return the reply line."""
     job, _, payload = request.partition(' ')
+    if job.startswith('post-review-') and caller == DASHBOARD:
+        raise ValueError('only the run hands over a review')
     if job == 'passkey-challenge':
         if payload and payload != 'admin-login':
             review_request(payload)
@@ -311,4 +318,4 @@ if __name__ == '__main__':
         key = client.makefile('rb').readline(MAX_REQUEST)
         if not key.endswith(b'\n'):
             sys.exit(1)
-        client.sendall(handle(key[:-1].decode('ascii'), int(time.time())).encode() + b'\n')
+        client.sendall(handle(key[:-1].decode('ascii'), int(time.time()), pwd.getpwuid(uid).pw_name).encode() + b'\n')

@@ -231,27 +231,47 @@ class Run(unittest.TestCase):
         start = self.SCRIPT.index('special_review_result() {')
         fn = self.SCRIPT[start:self.SCRIPT.index('\n}\n', self.SCRIPT.index('\nspecial_review() {')) + 3]
         with tempfile.TemporaryDirectory() as tmp:
-            Path(tmp, 'reviews').mkdir()
-            Path(tmp, 'reviews/7.json').write_text(json.dumps({**GRANT, 'model': 'claude-fable-5-2'}))
+            for name in ('reviews', 'asked', 'logs', 'private'):
+                Path(tmp, name).mkdir()
+            # Only the dispatcher's file counts.
+            Path(tmp, 'reviews/7.json').write_text(json.dumps({**GRANT, 'model': 'other', 'id': 'other'}))
+            Path(tmp, 'asked/7.json').write_text(json.dumps({**GRANT, 'model': 'claude-fable-5-2'}))
             python = Path(tmp, 'python')
-            python.write_text('#!/bin/sh\n[ "$1" = -c ] && { echo "REQUEST $4" >> "$OUT"; exit 0; }\necho "$2" >> "$OUT"\n')
+            python.write_text('#!/bin/sh\n[ "$1" = -c ] && { echo "REQUEST $4" >> "$OUT"; exit 0; }\necho "$2" >> "$OUT"\n[ "$2" != submit ] || { echo "$3 $(cat "$4")" >> "$OUT"; }\n')
             python.chmod(0o755)
             Path(tmp, '7.json').write_text('{"id": "g1", "state": "approved", "message": "Done."}')
             script = '''set -euo pipefail
 record_action() { echo "ACTION $*" >> "$OUT"; }
-LOCK_KEY=review-7 REPO=o/r AC_BIN=/b LOGDIR=$AC_STATE LAST_CLAUDE_SESSION_ID=s
+LOCK_KEY=review-7 REPO=o/r AC_BIN=/b LOGDIR=$AC_STATE/logs REVIEW_REQUESTS=$AC_STATE/asked LAST_CLAUDE_SESSION_ID=s
 log() { :; }; otel_step() { shift; "$@"; }; pr_build_report() { echo ok; }; get_app_token() { echo t; }
 github_api() { echo '{"title":"T","user":{"login":"u"}}'; }
-review_single_pr() { echo "$REVIEW_MODEL $REVIEW_EFFORT $SPECIAL_SHA $CLAUDE_MAX_IDLE $REVIEW_DENY" >> "$OUT"; SPECIAL_LOG=x; }
+review_single_pr() { echo "$REVIEW_MODEL $REVIEW_EFFORT $SPECIAL_SHA $CLAUDE_MAX_IDLE $REVIEW_DENY" >> "$OUT"
+    SPECIAL_LOG=$AC_STATE/private/r.log; echo genuine > "$SPECIAL_LOG"; echo swapped > "$LOGDIR/r.log"; }
 ''' + fn + 'special_review t\n[ -z "${REVIEW_MODEL:-}${REVIEW_DENY:-}" ]\n'
             out = Path(tmp, 'out')
             subprocess.run(['bash', '-c', script], check=True, timeout=20,
                            env={'PATH': '/usr/bin:/bin', 'AC_STATE': tmp, 'REVIEW_RESULTS': tmp, 'OUT': str(out), 'TOOL_PYTHON': str(python)})
             lines = out.read_text().splitlines()
+            self.assertEqual(Path(tmp, 'logs/r.log').read_text(), 'genuine\n')   # the copy to read later
+            self.assertEqual(lines.pop(3), f'{tmp}/asked/7.json genuine')
         self.assertEqual([lines[0], *lines[2:]], ['items', 'submit', 'REQUEST post-review-7',
                                                        'ACTION 7 special_review approved success Done.'])
         self.assertTrue(lines[1].startswith(f'claude-fable-5-2 high {SHA} 1800 '))
         self.assertIn('mcp__aetherclaude-github__create_pr_review', lines[1])
+
+    def test_a_special_reviews_output_stays_private(self):
+        start = self.SCRIPT.index('    local review_log=')
+        block = self.SCRIPT[start:self.SCRIPT.index('\n    fi\n', start) + 8]
+        script = 'set -eu; LOGDIR=/logs pr_number=7 SPECIAL_LOG=; f() {\n' + block + 'echo "$review_log" "$SPECIAL_LOG"; }; f'
+        with tempfile.TemporaryDirectory() as tmp:
+            for special, where in (('', '/logs/'), ('1', tmp + '/')):
+                out = subprocess.run(['bash', '-c', script], env={'PATH': '/usr/bin:/bin', 'TMPDIR': tmp, 'SPECIAL_REVIEW': special},
+                                     capture_output=True, text=True, check=True).stdout.split(' ')
+                self.assertTrue(out[0].startswith(where + ('' if special else 'pr-review-7-')), out)
+                self.assertEqual(out[1].strip(), out[0] if special else '')
+        self.assertIn('--log "$LOGDIR/$base"', self.SCRIPT)   # the trace names the copy
+        self.assertIn('PrivateTmp=yes', (ROOT / 'config/systemd/ac-run@.service').read_text())
+        self.assertLess(start, self.SCRIPT.index('run_claude "$prompt" "$review_log"'))
 
     def test_a_mention_review_gets_the_build_report(self):
         start = self.SCRIPT.index('            mention_sha=')
@@ -295,9 +315,9 @@ class Console(unittest.TestCase):
              mock.patch.object(self.dash, '_orchestrator_alive', return_value=False) as alive:
             def state(now=5000):
                 return self.dash.special_review_state(7, now)['state']
-            Path(tmp, 'reviews').mkdir(), Path(tmp, 'results').mkdir()
+            Path(tmp, 'reviews').mkdir(), Path(tmp, 'results').mkdir(), Path(tmp, 'review-requests').mkdir()
             self.assertIsNone(self.dash.special_review_state(7))
-            Path(tmp, 'reviews/7.json').write_text(json.dumps(GRANT))
+            Path(tmp, 'review-requests/7.json').write_text(json.dumps(GRANT))
             self.assertEqual((state(1010), state()), ('running', 'failed'))
             alive.return_value = True
             self.assertEqual(state(), 'running')
@@ -314,8 +334,8 @@ class Console(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(dash, 'AC_STATE', tmp), \
              mock.patch.object(dash, 'append_event', sent.append), mock.patch.object(dash, '_log_exc'):
             log = Path(tmp, 'log')
-            Path(tmp, 'reviews').mkdir()
-            Path(tmp, 'reviews/7.json').write_text('{"id": "g1", "trace_id": "T"}')
+            Path(tmp, 'review-requests').mkdir()
+            Path(tmp, 'review-requests/7.json').write_text('{"id": "g1", "trace_id": "T"}')
             review = {'at': 1, 'action': 'review', 'key': 'abc', 'id': 'g1', 'pr': 7, 'sha': SHA}
             lines = [review, {'at': 2, 'action': 'sign-in', 'key': 'abc'}]
             log.write_text(''.join(json.dumps(x) + '\n' for x in lines) + 'broken\n{"at": 3')
