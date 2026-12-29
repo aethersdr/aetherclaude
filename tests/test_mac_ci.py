@@ -106,7 +106,7 @@ class Rounds(Case):
 
         def run(cmd, **kw):
             why = self.ready[cmd[-2].split('@')[1]]
-            return mock.Mock(returncode=1 if why else 0, stdout=why)
+            return mock.Mock(returncode=0, stdout=why or 'ready\n')   # as over Tailscale's SSH server
         for p in (mock.patch.object(mc.subprocess, 'run', run),
                   mock.patch.object(mc, 'candidates', lambda done: [r for r in [pr_run()] if HEAD not in done]),
                   mock.patch.object(mc, 'start', lambda name, job: self.started.append((name, *job)))):
@@ -126,6 +126,8 @@ class Rounds(Case):
         self.assertEqual(mc.free_mac('three')[0], None)
 
     def test_no_mac_is_said_once_and_the_job_stays(self):
+        with mock.patch.object(mc.subprocess, 'run', lambda *a, **k: mock.Mock(returncode=0, stdout='')):
+            self.assertEqual(mc.free_mac('one'), (None, 'one: unreachable'))
         self.ready = dict.fromkeys(self.ready, 'on battery')
         said = mc.poll(None)
         self.assertEqual(mc.poll(said), said)
