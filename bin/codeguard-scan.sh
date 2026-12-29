@@ -45,8 +45,12 @@ emit_empty() { echo '{"findings":[],"errors":[]}'; exit 0; }
 # The merge-base, not main's tip: a branch behind main would otherwise count
 # main's later changes as its own. Covers uncommitted work too.
 BASE=$(git -C "$SCAN_ROOT" merge-base main HEAD 2>/dev/null || echo main)
-CHANGED=$(git -C "$SCAN_ROOT" diff --name-only "$BASE" 2>/dev/null || true)
-[ -n "$CHANGED" ] || emit_empty
+# The files as they are, whatever the change's own .gitattributes say.
+WHOLE_DIFF=(--text --no-ext-diff --no-textconv --no-renames)
+CHANGED=()
+while IFS= read -r -d '' file; do CHANGED+=("$file"); done \
+    < <(git -C "$SCAN_ROOT" diff --name-only --no-renames -z "$BASE" 2>/dev/null)
+[ "${#CHANGED[@]}" -gt 0 ] || emit_empty
 
 ACC=$(mktemp -t codeguard-acc.XXXXXX)
 ERRS=$(mktemp -t codeguard-errs.XXXXXX)
@@ -60,10 +64,10 @@ trap 'rm -rf "$ACC" "$ERRS" "$CG_ERR" "$COUNTS" "$SCAN_HOME"' EXIT
 mkdir -m 700 "$SCAN_HOME/.defenseclaw"
 (umask 077; echo 'config_version: 9' > "$SCAN_HOME/.defenseclaw/config.yaml")
 
-for file in $CHANGED; do
+for file in "${CHANGED[@]}"; do
     [ -f "$SCAN_ROOT/$file" ] || continue
     case "$file" in
-        *.cpp|*.h|*.c|*.py|*.js|*.ts|*.go|*.java|*.rb|*.php|*.sh|*.yaml|*.yml|*.json|*.xml|*.rs) ;;
+        *.cpp|*.h|*.c|*.cc|*.cxx|*.hpp|*.hh|*.mm|*.inc|*.py|*.js|*.ts|*.go|*.java|*.rb|*.php|*.sh|*.yaml|*.yml|*.json|*.xml|*.rs) ;;
         *) continue ;;
     esac
 
@@ -76,8 +80,8 @@ for file in $CHANGED; do
     fi
 
     # Lines this change adds or modifies in the file, as "a-b,c-d".
-    RANGES=$(git -C "$SCAN_ROOT" diff -U0 "$BASE" -- "$file" 2>/dev/null \
-        | sed -nE 's/^@@ -[0-9,]+ \+([0-9]+)(,([0-9]+))? @@.*/\1 \3/p' \
+    RANGES=$(git -C "$SCAN_ROOT" diff -U0 "${WHOLE_DIFF[@]}" "$BASE" -- ":(literal)$file" 2>/dev/null \
+        | LC_ALL=C sed -nE 's/^@@ -[0-9,]+ \+([0-9]+)(,([0-9]+))? @@.*/\1 \3/p' \
         | awk '{n = ($2 == "") ? 1 : $2; if (n > 0) printf "%s%d-%d", (c++ ? "," : ""), $1, $1 + n - 1}')
 
     # Record findings (tagged) + accumulate them for the caller.
@@ -137,8 +141,8 @@ REMEDIATION = {
 def _redacted(v):
     return isinstance(v, str) and v.startswith("<redacted")
 try:
-    with open(os.path.join(os.environ.get("SCAN_ROOT", "."), scan_file), errors="replace") as fh:
-        src_lines = fh.read().splitlines()
+    with open(os.path.join(os.environ.get("SCAN_ROOT", "."), scan_file), errors="replace", newline="") as fh:
+        src_lines = fh.read().split("\n")
 except Exception:
     src_lines = []
 for f in findings:

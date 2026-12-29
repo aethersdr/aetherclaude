@@ -525,8 +525,9 @@ def main():
     if args.pr_scope:
         # Fail-open: the changed files alone when the graph is unavailable.
         try:
-            with open(args.pr_scope, errors='replace') as f:
-                diff = f.read()
+            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+            import codegraph_pr as cp
+            diff = cp.read_diff(args.pr_scope)
             if os.path.exists(args.db):
                 conn = _ro(args.db)
                 try:
@@ -534,8 +535,6 @@ def main():
                 finally:
                     conn.close()
             else:
-                sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-                import codegraph_pr as cp
                 scope = [p for p in cp.changed_paths(diff)
                          if os.path.isfile(os.path.join(args.repo, p))]
                 total = sum(os.path.getsize(os.path.join(args.repo, p)) for p in scope)
@@ -558,8 +557,7 @@ def main():
         try:
             sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
             import codegraph_pr as cp
-            with open(args.pr_candidates, errors='replace') as f:
-                parsed = cp.parse_ranges(f.read())
+            parsed = cp.parse_ranges(cp.read_diff(args.pr_candidates))
             conn = _ro(args.db)
             try:
                 sha = _meta(conn).get('src_head_sha', '')

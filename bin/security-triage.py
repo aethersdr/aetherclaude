@@ -38,6 +38,7 @@ import sys
 import os as _os, sys as _sys
 _sys.path.insert(0, _os.path.dirname(_os.path.realpath(__file__)))
 from ac_host import HOST
+import codegraph_pr
 DEFAULT_DB = os.environ.get('CODEGRAPH_DB', HOST['AC_GRAPH'] + '/codegraph.db')
 
 CODE_EXT = ('.c', '.cc', '.cpp', '.cxx', '.h', '.hh', '.hpp', '.m', '.mm')
@@ -85,34 +86,24 @@ for _cat, _names in QT_CLASSES.items():
     _API_RES.append((_cat, re.compile(r'\b(' + '|'.join(_names) + r')\b')))
 
 
-_HUNK = re.compile(r'^@@ -(\d+)(?:,(\d+))? \+\d+(?:,\d+)? @@')
-
-
 def parse_diff(text):
     """Return ({path: [added lines]}, {path: [(start, end) old-side ranges]})
     from a unified diff. Old-side ranges are in the base (main) coordinates
     the codegraph DB was built from."""
     files, ranges, cur = {}, {}, None
-    for line in text.splitlines():
-        if line.startswith('+++ '):
-            path = line[4:].strip()
-            if path == '/dev/null':
-                cur = None
-                continue
-            if path.startswith('b/'):
-                path = path[2:]
-            cur = path
-            files.setdefault(path, [])
-            ranges.setdefault(path, [])
-        elif line.startswith('diff --git '):
+    for kind, value in codegraph_pr.diff_lines(text):
+        if kind == 'file':
             cur = None
-        elif cur is not None and line.startswith('@@'):
-            m = _HUNK.match(line)
-            if m:
-                start, count = int(m.group(1)), int(m.group(2) or 1)
-                ranges[cur].append((start, start + max(count, 1) - 1))
-        elif cur is not None and line.startswith('+') and not line.startswith('+++'):
-            files[cur].append(line[1:])
+        elif kind == 'new':
+            cur = value
+            if cur:
+                files.setdefault(cur, [])
+                ranges.setdefault(cur, [])
+        elif cur and kind == 'hunk':
+            start, count, _ = value
+            ranges[cur].append((start, start + max(count, 1) - 1))
+        elif cur and kind == '+':
+            files[cur].append(value)
     return files, ranges
 
 
@@ -120,13 +111,17 @@ def _in_scope(path):
     return path.endswith(CODE_EXT) and not path.startswith(EXCLUDED_PREFIXES)
 
 
+# The files as they are, whatever the change's own .gitattributes say.
+WHOLE_DIFF = ('--text', '--no-ext-diff', '--no-textconv', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/')
+
+
 def worktree_diff(worktree, base):
     mb = subprocess.run(['git', '-C', worktree, 'merge-base', base, 'HEAD'],
                         capture_output=True, text=True, timeout=30)
     ref = mb.stdout.strip() if mb.returncode == 0 and mb.stdout.strip() else base
-    out = subprocess.run(['git', '-C', worktree, 'diff', '-U0', ref],
-                         capture_output=True, text=True, timeout=60)
-    return out.stdout
+    out = subprocess.run(['git', '-C', worktree, 'diff', '-U0', *WHOLE_DIFF, ref],
+                         capture_output=True, timeout=60, check=True)
+    return out.stdout.decode('utf-8', 'replace')
 
 
 def _strip_comment(line):
@@ -139,7 +134,7 @@ def api_hits(files):
     for path, lines in files.items():
         if not _in_scope(path):
             continue
-        for raw in lines:
+        for raw in (part for text in lines for part in text.split('\r')):   # a CR ends a comment too
             line = _strip_comment(raw)
             for cat, rx in _API_RES:
                 m = rx.search(line)
@@ -254,8 +249,7 @@ def main():
     a = ap.parse_args()
     try:
         if a.diff_file:
-            with open(a.diff_file, errors='replace') as fh:
-                diff = fh.read()
+            diff = codegraph_pr.read_diff(a.diff_file)
         else:
             diff = worktree_diff(a.worktree, a.base)
         findings = []

@@ -262,8 +262,7 @@ def import_diffs(directory, db=CODEGRAPH_DB, events=EVENTS_DB):
             if not name.endswith('.diff'):
                 continue
             pr = name[:-5]
-            with open(os.path.join(directory, name), errors='replace') as f:
-                parsed = cp.parse_ranges(f.read())
+            parsed = cp.parse_ranges(cp.read_diff(os.path.join(directory, name)))
             when = None
             date_path = os.path.join(directory, pr + '.date')
             if os.path.exists(date_path):
@@ -293,9 +292,7 @@ def main():
         print(json.dumps({'imported': import_diffs(a.import_diffs, a.db, a.events_db)}))
         return 0
     try:
-        with open(a.diff_file, errors='replace') as f:
-            diff = f.read()
-        res = run(diff, a.pr, a.record, a.db, a.events_db, a.cache)
+        res = run(cp.read_diff(a.diff_file), a.pr, a.record, a.db, a.events_db, a.cache)
     except Exception as e:  # fail-open: scoring must never block a review
         res = {'status': 'error', 'error': f'{type(e).__name__}: {e}', 'above': False,
                'score': 0.0, 'threshold': None, 'threshold_basis': ''}

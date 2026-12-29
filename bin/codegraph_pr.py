@@ -11,11 +11,56 @@ python3 as well as the venv.
 import re
 
 CODE_EXT = ('.c', '.cc', '.cpp', '.cxx', '.h', '.hh', '.hpp', '.hxx', '.mm')
-_HUNK = re.compile(r'^@@ -(\d+)(?:,(\d+))? \+\d+(?:,\d+)? @@ ?(.*)$')
+_HUNK = re.compile(r'@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@ ?(.*)', re.S)
 # The enclosing definition git prints after a hunk header, e.g.
 # "void MainWindow::wireMeters()" or "class RadioModel : public QObject".
 _QUALIFIED = re.compile(r'((?:[A-Za-z_]\w*::)+~?[A-Za-z_]\w*)\s*\(')
 _TYPE = re.compile(r'^(?:class|struct)\s+(?:\w+\s+)?([A-Za-z_]\w*)\b')
+
+
+def read_diff(path):
+    """A diff file's text with its line endings as they are."""
+    with open(path, encoding='utf-8', errors='replace', newline='') as f:
+        return f.read()
+
+
+def _path(text):
+    """The path in a ---/+++ line, None for /dev/null. Git quotes unusual names like a C string."""
+    text = text.rstrip('\t\r')
+    if text.startswith('"') and text.endswith('"'):
+        text = text[1:-1].encode().decode('unicode_escape').encode('latin-1', 'replace').decode('utf-8', 'replace')
+    return None if text == '/dev/null' else re.sub(r'^[ab]/', '', text)
+
+
+def diff_lines(text):
+    """A unified diff as (kind, value): ('file', ''), ('old', path), ('new', path),
+    ('hunk', (base line, count, text after it)), and ('+' | '-' | ' ', line).
+
+    Each hunk is read by the line counts in its header, so changed lines are
+    never taken for headers, and only a line feed ends a line.
+    """
+    old = new = 0
+    for line in text.split('\n'):
+        if old > 0 or new > 0:
+            kind = line[:1]
+            if kind == '\\':   # "No newline at end of file"
+                continue
+            if kind not in ('+', '-'):
+                kind = ' '
+            old -= kind != '+'
+            new -= kind != '-'
+            yield kind, line[1:]
+            continue
+        m = _HUNK.match(line)
+        if m:
+            old, new = (int(m[i] if m[i] is not None else 1) for i in (2, 3))
+            yield 'hunk', (int(m[1]), old, m[4])
+        elif line.startswith('diff --git '):
+            yield 'file', ''
+        elif line.startswith('--- '):
+            yield 'old', _path(line[4:])
+        elif line.startswith('+++ '):
+            yield 'new', _path(line[4:])
 
 
 def in_graph_scope(path):
@@ -59,45 +104,37 @@ def parse_ranges(diff_text):
     (/dev/null) are listed in new_files.
     """
     marked, contexts, new_files = {}, {}, []
-    old_path = new_path = None
-    cur, old_line = None, 0
-    for line in diff_text.splitlines():
-        if line.startswith('diff --git '):
-            cur = old_path = new_path = None
-            continue
-        if line.startswith('--- '):
-            p = line[4:].strip()
-            old_path = None if p == '/dev/null' else (p[2:] if p.startswith('a/') else p)
-            continue
-        if line.startswith('+++ '):
-            p = line[4:].strip()
-            new_path = None if p == '/dev/null' else (p[2:] if p.startswith('b/') else p)
+    old_path = cur = None
+    old_line = 0
+    for kind, value in diff_lines(diff_text):
+        if kind == 'file':
+            cur = old_path = None
+        elif kind == 'old':
+            old_path = value
+        elif kind == 'new':
             cur = None
-            if old_path is None and new_path and in_graph_scope(new_path):
-                new_files.append(new_path)
+            if old_path is None and value and in_graph_scope(value):
+                new_files.append(value)
             elif old_path and in_graph_scope(old_path):
                 cur = old_path
                 marked.setdefault(cur, [])
+        elif cur is None:
             continue
-        if cur is None:
-            continue
-        m = _HUNK.match(line)
-        if m:
-            start, count = int(m.group(1)), int(m.group(2) if m.group(2) is not None else 1)
+        elif kind == 'hunk':
+            start, count, text = value
             # "-a,0" inserts after base line a; otherwise the hunk starts at a.
             old_line = start + 1 if count == 0 else start
-            ctx = _hunk_context(m.group(3) or '')
+            ctx = _hunk_context(text)
             if ctx:
                 contexts.setdefault(cur, [])
                 if ctx not in contexts[cur]:
                     contexts[cur].append(ctx)
-            continue
-        if line.startswith('-'):
+        elif kind == '-':
             marked[cur].append(old_line)
             old_line += 1
-        elif line.startswith('+'):
+        elif kind == '+':
             marked[cur].append(max(old_line - 1, 1))
-        elif line.startswith(' '):
+        else:
             old_line += 1
     return {'ranges': {p: _collapse(ls) for p, ls in marked.items() if ls},
             'contexts': {p: c for p, c in contexts.items() if marked.get(p)},
@@ -123,15 +160,7 @@ def _named(conn, names):
 
 def changed_paths(diff_text):
     """Every path the diff leaves in the head (new side), in order, deduped."""
-    out = []
-    for line in diff_text.splitlines():
-        if line.startswith('+++ '):
-            p = line[4:].strip()
-            if p != '/dev/null':
-                p = p[2:] if p.startswith('b/') else p
-                if p not in out:
-                    out.append(p)
-    return out
+    return list(dict.fromkeys(v for k, v in diff_lines(diff_text) if k == 'new' and v))
 
 
 def _minimal(overlapping):
