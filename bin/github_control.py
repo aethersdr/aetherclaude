@@ -12,6 +12,8 @@ connection. The first line is the request, the rest is its data:
 As a client: github_control.py token [--git-only]; ingest with the record on
 stdin; check with the text on stdin (exit 0: clean, 3: contains a secret,
 anything else: not checked).
+
+The dashboard's tokens (READERS) can read and not write, whatever it asks for.
 """
 import hashlib
 import hmac
@@ -30,6 +32,7 @@ import urllib.request
 SOCKET = os.environ.get('AC_GITHUB_CONTROL', '/run/ac-github-control.sock')
 TOKENS = {'token': [], 'token --git-only': ['--git-only']}
 CALLERS = os.environ.get('AC_CALLERS', 'aetherclaude,acdash').split(',')
+READERS = ('acdash',)
 INGEST_URL = 'http://127.0.0.1:8080/api/eval-ingest'
 MAX_TEXT = 64 * 1024 * 1024
 SECRET_NAME = re.compile('SECRET|TOKEN|KEY|BEARER|PASSW|CREDENTIAL|PRIVATE')
@@ -62,11 +65,12 @@ def settings(path):
     return {k.strip(): v.strip().strip('"\'') for k, v in pairs}
 
 
-def answer(request, stream):
+def answer(request, stream, caller):
     creds = os.environ['CREDENTIALS_DIRECTORY']
     if request in TOKENS:
+        kind = ['--read-only'] if caller in READERS else TOKENS[request]
         script = Path(__file__).resolve().parent / 'github-app-token.sh'
-        return subprocess.run([str(script), *TOKENS[request]], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        return subprocess.run([str(script), *kind], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               text=True, check=True, timeout=45).stdout.strip()
     if request not in ('check', 'ingest'):
         raise ValueError('unknown request')
@@ -105,7 +109,7 @@ def serve():
         stream = client.makefile('rb')
         request = stream.readline(64).decode('ascii', 'replace').strip()
         try:
-            reply, error = answer(request, stream), None
+            reply, error = answer(request, stream, caller), None
         except (ValueError, KeyError, OSError, subprocess.SubprocessError) as e:
             reply, error = '', type(e).__name__
         entry = {'at': int(time.time()), 'caller': caller, 'unit': unit, 'pid': pid, 'request': request[:20],

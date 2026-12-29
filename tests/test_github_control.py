@@ -89,6 +89,11 @@ class Control(unittest.TestCase):
         self.assertEqual(json.loads(log.splitlines()[0])['request'], 'token')
         self.assertNotIn('ghs_', log)
 
+    def test_the_dashboard_cannot_get_a_writing_token(self):
+        service = self.service(caller='acdash')
+        for kind in ([], ['--git-only']):
+            self.assertEqual(self.client(service, 'token', *kind).stdout, 'ghs_test--read-only\n')
+
     def test_check(self):
         service = self.service()
         for text, code in (('fine, ordinary-words', 0), ('has hunter2secret in it', 3), ('signing-key', 3)):

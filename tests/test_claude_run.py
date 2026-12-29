@@ -4,6 +4,7 @@ import json
 from importlib.machinery import SourceFileLoader
 import os
 from pathlib import Path
+import pwd
 import re
 import signal
 import socket
@@ -36,13 +37,13 @@ class ClaudeRun(unittest.TestCase):
         script.write_text('#!/bin/bash\n' + body)
         script.chmod(0o755)
 
-    def listen(self):
+    def listen(self, callers=pwd.getpwuid(os.getuid()).pw_name):
         """Accepts connections as systemd does, one service each."""
         server = socket.socket(socket.AF_UNIX)
         server.bind(str(self.path))
         server.listen()
         self.addCleanup(server.close)
-        env = {'PATH': os.environ['PATH'], 'UNIT': 'yes'}
+        env = {'PATH': os.environ['PATH'], 'UNIT': 'yes', 'AC_CLAUDE_CALLERS': callers}
 
         def accept():
             while True:
@@ -112,6 +113,15 @@ class ClaudeRun(unittest.TestCase):
         out = self.run_it('-p', 'x')
         self.assertEqual(out.returncode, 1)
         self.assertIn('ended without a result', out.stderr)
+
+    def test_only_known_accounts_are_served(self):
+        self.claude('touch ran')
+        self.listen(callers='somebody')
+        self.assertEqual(self.run_it('-p', 'x').returncode, 1)
+        self.assertFalse((self.dir / 'ran').exists())
+        self.assertEqual(claude_run.CALLERS, ['aetherclaude', 'acorch'])
+        self.assertNotIn('AC_CLAUDE_CALLERS', (UNITS / 'ac-claude@.service').read_text())
+        self.assertRegex((UNITS / 'ac-dashboard.service').read_text(), r'InaccessiblePaths=.*-/run/ac-claude\.sock')
 
     def test_only_known_programs_are_started(self):
         for argv in (['bash', '-c', 'true'], ['../bin/run-agent.sh'], ['sign-in', 'x'], ['']):
