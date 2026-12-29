@@ -286,43 +286,6 @@
      "labels"
     ]
    }
-  },
-  {
-   "name": "remove_label",
-   "description": "Remove a single label from an issue",
-   "inputSchema": {
-    "type": "object",
-    "properties": {
-     "issue_number": {
-      "type": "number"
-     },
-     "label": {
-      "type": "string"
-     }
-    },
-    "required": [
-     "issue_number",
-     "label"
-    ]
-   }
-  },
-  {
-   "name": "close_issue",
-   "description": "Close an issue. state_reason is \"completed\" (default) or \"not_planned\".",
-   "inputSchema": {
-    "type": "object",
-    "properties": {
-     "issue_number": {
-      "type": "number"
-     },
-     "state_reason": {
-      "type": "string"
-     }
-    },
-    "required": [
-     "issue_number"
-    ]
-   }
   }
  ]
 }
