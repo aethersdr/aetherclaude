@@ -5360,11 +5360,10 @@ def _scan_rings_once(ring_stats):
         ring_stats['r6_pr_findings_24h'] = pr_24h or 0
     except: pass
 
-    # Ring 5: Claude Code permissions
+    # Ring 5: the deny list that every deploy puts into Claude's settings
     try:
-        with open(f'{AC_HOME}/.claude/settings.json') as f:
-            s = json.load(f)
-            ring_stats['r5_denied_tools'] = len(s.get('permissions', {}).get('deny', []))
+        with open(f'{AC_HOME}/config/claude/deny-tools.json') as f:
+            ring_stats['r5_denied_tools'] = len(json.load(f)['deny'])
     except: pass
 
     # Ring 7: MCP stats from audit log
