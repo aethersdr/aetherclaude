@@ -269,6 +269,7 @@ review_single_pr() { echo "$REVIEW_MODEL $REVIEW_EFFORT $SPECIAL_SHA $CLAUDE_MAX
                                      capture_output=True, text=True, check=True).stdout.split(' ')
                 self.assertTrue(out[0].startswith(where + ('' if special else 'pr-review-7-')), out)
                 self.assertEqual(out[1].strip(), out[0] if special else '')
+        self.assertIn('--log "$LOGDIR/$base"', self.SCRIPT)   # the trace names the copy
         self.assertIn('PrivateTmp=yes', (ROOT / 'config/systemd/ac-run@.service').read_text())
         self.assertLess(start, self.SCRIPT.index('run_claude "$prompt" "$review_log"'))
 

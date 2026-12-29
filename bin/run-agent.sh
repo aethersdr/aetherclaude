@@ -685,7 +685,7 @@ log_galileo_run() {
     # Fire-and-forget; galileo-log-run.py swallows all errors internally.
     python3 "$AC_BIN/galileo-log-run.py" \
         --flow "$flow" --ref "$ref" --status "$status" \
-        --jsonl "${active_jsonl:-}" --log "$logfile" >/dev/null 2>&1 &
+        --jsonl "${active_jsonl:-}" --log "$LOGDIR/$base" >/dev/null 2>&1 &
 }
 
 run_claude() {
