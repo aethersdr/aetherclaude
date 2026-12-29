@@ -12595,7 +12595,13 @@ MAX_BODY = 25 * 1024 * 1024
 
 
 class H(BaseHTTPRequestHandler):
-    timeout = 60   # seconds a client may stall
+    timeout = 60   # seconds a client may take to send its request
+
+    def parse_request(self):
+        ok = super().parse_request()
+        if self.command != 'POST':
+            self.connection.settimeout(None)   # answers may take longer
+        return ok
 
     def _read_body(self):
         """The request body, or None after an error was sent."""
@@ -12606,6 +12612,7 @@ class H(BaseHTTPRequestHandler):
         else:
             try:
                 body = self.rfile.read(int(length))
+                self.connection.settimeout(None)
             except TimeoutError:
                 pass
         if body is None:

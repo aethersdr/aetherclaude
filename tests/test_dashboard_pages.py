@@ -92,6 +92,23 @@ class Limits(unittest.TestCase):
                     s.sendall(f'POST {path} HTTP/1.1\r\nHost: x\r\nContent-Length: {length}\r\n\r\n'.encode())
                     self.assertIn(b' 413 ', s.recv(100))
 
+    def test_the_time_limit_covers_the_request_not_the_answer(self):
+        before, seen = (td.H.timeout, td.H.send_response), []
+        try:
+            td.H.timeout = 0.3
+            td.H.send_response = lambda h, *a: (seen.append(h.connection.gettimeout()), before[1](h, *a))[1]
+            c = http.client.HTTPConnection('127.0.0.1', self.port, timeout=10)
+            self.addCleanup(c.close)
+            c.request('GET', '/')
+            c.getresponse().read()
+            self.post('/api/ingest', b'{}')
+            self.assertEqual(seen, [None, None])
+            with socket.create_connection(('127.0.0.1', self.port), timeout=10) as s:
+                s.sendall(b'POST /api/ingest HTTP/1.1\r\nHost: x\r\nContent-Length: 9\r\n\r\n')
+                self.assertIn(b' 408 ', s.recv(100))
+        finally:
+            td.H.timeout, td.H.send_response = before
+
     def test_ingest_needs_a_signature_even_without_a_secret(self):
         body, before = b'{"events": []}', td.WEBHOOK_SECRET
         try:
