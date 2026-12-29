@@ -1,3 +1,5 @@
+# Claude's sign-in, the only file here (ac-claude@.service).
+d /var/lib/ac-sign-in 0700 aetherclaude aetherclaude -
 # Shared PID locks must be visible to the dashboard and transient agent units.
 d /run/aetherclaude 0750 aetherclaude aetherclaude -
 # Logs of finished debug builds are kept for two weeks.

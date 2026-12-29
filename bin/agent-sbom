@@ -276,7 +276,7 @@ def collect_llm() -> list[dict[str, Any]]:
     })
 
     # Anthropic OAuth — record presence + scopes (no token value)
-    creds = Path(HOST["AC_HOME"]) / ".claude/.credentials.json"
+    creds = Path("/var/lib/ac-sign-in/.credentials.json")
     scopes = ""
     if creds.exists():
         try:
