@@ -21,6 +21,7 @@ while [ $# -gt 0 ]; do
 done
 
 source "$(dirname "${BASH_SOURCE[0]}")/ac-host.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/prompt-text.sh"
 if (( BASH_VERSINFO[0] < 4 )); then
     exec "$TOOL_BASH" "$0" "$@"
 fi
@@ -88,31 +89,6 @@ load_skill() {
     awk '/^---$/{c++; next} c >= 2' "${SKILLS_DIR}/${name}.md"
 }
 
-# Replace ${NAME} placeholders in a template with values, in ONE pass over
-# the template: a value is inserted verbatim and never rescanned, so text
-# in an issue body ("&", "\1", or a literal "${ISSUE_COMMENTS}") stays as
-# written. Bash's ${t//pat/rep} is not used for this: since bash 5.2 an
-# unquoted "&" in the replacement inserts the matched pattern. Unknown
-# placeholders are left as they are.
-# Usage: substitute_vars TEMPLATE NAME VALUE [NAME VALUE ...]
-substitute_vars() {
-    local rest="$1" out="" name; shift
-    local -A vals=()
-    while [ $# -ge 2 ]; do vals["$1"]="$2"; shift 2; done
-    while [[ "$rest" == *'${'* ]]; do
-        out+="${rest%%'${'*}"
-        rest="${rest#*'${'}"
-        name="${rest%%\}*}"
-        if [[ "$rest" == *'}'* && "$name" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] && [[ -v "vals[$name]" ]]; then
-            out+="${vals[$name]}"
-            rest="${rest#*\}}"
-        else
-            out+='${'
-        fi
-    done
-    printf '%s' "$out$rest"
-}
-
 render_skill() {
     substitute_vars "$@"
 }
@@ -140,7 +116,8 @@ run_claude() {
             --strict-mcp-config \
             --permission-mode bypassPermissions \
             --allowedTools "Read,Glob,Grep,Bash(ls *),Bash(head *),Bash(tail *),mcp__aetherclaude-github__*" \
-            --disallowedTools "Bash(sudo *),Bash(curl *),Bash(wget *),Bash(rm -rf *),Bash(ssh *),Bash(scp *),Bash(nc *),Bash(ncat *),Bash(dd *),Bash(mount *),Bash(chmod *),Bash(chown *),Bash(chsh *),Bash(passwd *),Bash(brew *),Bash(npm *),Bash(pip *),Bash(nft *),Bash(systemctl *),Bash(git push *),Bash(git commit *),Bash(cat $AC_HOME/.env),Bash(cat $AC_HOME/.git-credentials),Bash(cat $AC_HOME/.github-app-key.pem),Bash(echo \$*),Bash(env),Bash(printenv),Bash(set),WebFetch,WebSearch" \
+            --disallowedTools "Bash(sudo *),Bash(curl *),Bash(wget *),Bash(rm -rf *),Bash(ssh *),Bash(scp *),Bash(nc *),Bash(ncat *),Bash(dd *),Bash(mount *),Bash(chmod *),Bash(chown *),Bash(chsh *),Bash(passwd *),Bash(brew *),Bash(npm *),Bash(pip *),Bash(nft *),Bash(systemctl *),Bash(git push *),Bash(git commit *),Bash(cat $AC_HOME/.env),Bash(cat $AC_HOME/.git-credentials),Bash(cat $AC_HOME/.github-app-key.pem),Bash(echo \$*),Bash(env),Bash(printenv),Bash(set),WebFetch,WebSearch,Edit,Write,NotebookEdit,mcp__aetherclaude-github__create_pull_request,mcp__aetherclaude-github__create_pr_review,mcp__aetherclaude-github__comment_on_discussion" \
+            --append-system-prompt "$GITHUB_NOTE" \
             --mcp-config "$AC_HOME/.claude/mcp-servers.json" \
         < /dev/null > "$logfile" 2>&1 &
     pid=$!
@@ -262,7 +239,7 @@ while IFS= read -r issue; do
 
     # Real triage via Claude
     issue_body=$(sanitize_input "$body")
-    issue_comments=$(sanitize_input "$(github_api GET "/repos/${REPO}/issues/${number}/comments" "$APP_TOKEN" | jq -r '.[] | "[\(.user.login)] \(.body)"' 2>/dev/null || echo "No comments")")
+    issue_comments=$(sanitize_input "$(github_api GET "/repos/${REPO}/issues/${number}/comments" "$APP_TOKEN" | comments_text || echo "No comments")")
 
     triage_log="$LOGDIR/${number}-$(date +%Y%m%d-%H%M%S).log"
     skill_template=$(load_skill "triage-issue")

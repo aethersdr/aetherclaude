@@ -6,6 +6,7 @@
 set -euo pipefail
 
 source "$(dirname "${BASH_SOURCE[0]}")/ac-host.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/prompt-text.sh"
 if (( BASH_VERSINFO[0] < 4 )); then
     exec "$TOOL_BASH" "$0" "$@"
 fi
@@ -661,7 +662,7 @@ CLAUDE_ALLOWED_TOOLS_DEFAULT="Read,Glob,Grep,Edit,Write,Bash(git add *),Bash(git
 # externally-authored input. File reads go through Read/Glob/Grep only, so
 # they stay governed by the Read(...) path rules; the git verbs here are
 # read-only and never contact a remote.
-CLAUDE_ALLOWED_TOOLS_MENTION="Read,Glob,Grep,Bash(git log *),Bash(git status),Bash(git diff *),Bash(git branch *),Bash(ls *),mcp__aetherclaude-github__read_issue,mcp__aetherclaude-github__list_issue_comments,mcp__aetherclaude-github__comment_on_issue,mcp__aetherclaude-github__search_issues"
+CLAUDE_ALLOWED_TOOLS_MENTION="Read,Glob,Grep,Bash(git log *),Bash(git status),Bash(git diff *),Bash(git branch *),Bash(ls *),mcp__aetherclaude-github__read_issue,mcp__aetherclaude-github__list_issue_comments,mcp__aetherclaude-github__comment_on_issue,mcp__aetherclaude-github__search_issues,mcp__aetherclaude-github__list_open_prs,mcp__aetherclaude-github__list_pr_files,mcp__aetherclaude-github__get_pr_diff,mcp__aetherclaude-github__get_check_runs,mcp__aetherclaude-github__get_ci_run_log,mcp__aetherclaude-github__list_discussions,mcp__aetherclaude-github__read_discussion,mcp__codegraph__*"
 
 # --- Galileo eval-trace emitter (Foundry: measure, don't just enforce) ---
 # Best-effort: POSTs a compact run record to the dashboard over localhost, which
@@ -698,7 +699,16 @@ run_claude() {
     # It goes there rather than into the prompt because the guardrail's
     # UserPromptSubmit hook scans the prompt for secrets, and the rules'
     # own examples (`mongodb://user:pass@host`) trip it.
-    local system_append="${4:-}"
+    local system_append="${GITHUB_NOTE:-}${4:+${GITHUB_NOTE:+$'\n\n'}$4}"
+    # Writing tools that the caller's list leaves out are denied by name.
+    local denied="" _t
+    [[ ",$allowed_tools," == *,Edit,* ]] || denied+=",Edit,NotebookEdit"
+    [[ ",$allowed_tools," == *,Write,* ]] || denied+=",Write"
+    if [[ ",$allowed_tools," != *",mcp__aetherclaude-github__*,"* ]]; then
+        for _t in comment_on_issue create_pull_request create_pr_review comment_on_discussion add_labels remove_label close_issue; do
+            [[ ",$allowed_tools," == *",mcp__aetherclaude-github__$_t,"* ]] || denied+=",mcp__aetherclaude-github__$_t"
+        done
+    fi
     local claude_pid watchdog_pid
     local exit_code=0
     # Set when the watchdog stopped Claude, so a caller can keep work Claude
@@ -816,7 +826,7 @@ run_claude() {
                 --strict-mcp-config \
                 --permission-mode bypassPermissions \
                 --allowedTools "$allowed_tools" \
-                --disallowedTools "Bash(sudo *),Bash(curl *),Bash(wget *),Bash(rm -rf *),Bash(ssh *),Bash(scp *),Bash(nc *),Bash(ncat *),Bash(dd *),Bash(mount *),Bash(chmod *),Bash(chown *),Bash(chsh *),Bash(passwd *),Bash(brew *),Bash(npm *),Bash(pip *),Bash(nft *),Bash(systemctl *),Bash(git push *),Bash(git * push *),Bash(*.credentials.json*),Bash(*.github-app-key*),Bash(cat $AC_HOME/.env),Bash(cat $AC_HOME/.git-credentials),Bash(cat $AC_HOME/.github-app-key.pem),Bash(echo \$*),Bash(env),Bash(printenv),Bash(set),Bash(git diff --no-index *),Bash(git *--no-index*),Read(/$AC_HOME/.env),Read(/$AC_HOME/.env.*),Read(/$AC_HOME/.git-credentials),Read(/$AC_HOME/.github-app-key.pem),Read(/$AC_HOME/.claude/.credentials.json),Read(/$AC_HOME/.ssh/**),Edit(/$AC_HOME/.env),Edit(/$AC_HOME/.claude/settings.json),WebFetch,WebSearch${REVIEW_DENY:+,$REVIEW_DENY}" \
+                --disallowedTools "Bash(sudo *),Bash(curl *),Bash(wget *),Bash(rm -rf *),Bash(ssh *),Bash(scp *),Bash(nc *),Bash(ncat *),Bash(dd *),Bash(mount *),Bash(chmod *),Bash(chown *),Bash(chsh *),Bash(passwd *),Bash(brew *),Bash(npm *),Bash(pip *),Bash(nft *),Bash(systemctl *),Bash(git push *),Bash(git * push *),Bash(*.credentials.json*),Bash(*.github-app-key*),Bash(cat $AC_HOME/.env),Bash(cat $AC_HOME/.git-credentials),Bash(cat $AC_HOME/.github-app-key.pem),Bash(echo \$*),Bash(env),Bash(printenv),Bash(set),Bash(git diff --no-index *),Bash(git *--no-index*),Read(/$AC_HOME/.env),Read(/$AC_HOME/.env.*),Read(/$AC_HOME/.git-credentials),Read(/$AC_HOME/.github-app-key.pem),Read(/$AC_HOME/.claude/.credentials.json),Read(/$AC_HOME/.ssh/**),Edit(/$AC_HOME/.env),Edit(/$AC_HOME/.claude/settings.json),WebFetch,WebSearch${denied}${REVIEW_DENY:+,$REVIEW_DENY}" \
                 ${system_prompt_args[@]+"${system_prompt_args[@]}"} \
                 --mcp-config "$AC_HOME/.claude/mcp-servers.json" \
             >> "$logfile" 2>&1 &
@@ -968,31 +978,6 @@ load_skill() {
     fi
 }
 
-# Replace ${NAME} placeholders in a template with values, in ONE pass over
-# the template: a value is inserted verbatim and never rescanned, so text
-# in an issue body ("&", "\1", or a literal "${ISSUE_COMMENTS}") stays as
-# written. Bash's ${t//pat/rep} is not used for this: since bash 5.2 an
-# unquoted "&" in the replacement inserts the matched pattern. Unknown
-# placeholders are left as they are.
-# Usage: substitute_vars TEMPLATE NAME VALUE [NAME VALUE ...]
-substitute_vars() {
-    local rest="$1" out="" name; shift
-    local -A vals=()
-    while [ $# -ge 2 ]; do vals["$1"]="$2"; shift 2; done
-    while [[ "$rest" == *'${'* ]]; do
-        out+="${rest%%'${'*}"
-        rest="${rest#*'${'}"
-        name="${rest%%\}*}"
-        if [[ "$rest" == *'}'* && "$name" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] && [[ -v "vals[$name]" ]]; then
-            out+="${vals[$name]}"
-            rest="${rest#*\}}"
-        else
-            out+='${'
-        fi
-    done
-    printf '%s' "$out$rest"
-}
-
 # Substitute variables in a skill template
 render_skill() {
     substitute_vars "$@"
@@ -1089,6 +1074,20 @@ prepare_attachments() {
 }
 
 # --- Label management helpers ---
+# Who set aetherclaude-eligible last: "person", "other" (a bot, or one of our
+# own accounts), or "unknown" when GitHub didn't say.
+eligible_set_by() {
+    local number="$1" token="$2" answer
+    answer=$(github_api_body POST /graphql "$token" "$(jq -n --arg o "${REPO%/*}" --arg r "${REPO#*/}" --argjson n "$number" '{
+        query: "query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){issue(number:$n){timelineItems(last:100,itemTypes:[LABELED_EVENT]){nodes{... on LabeledEvent{label{name} actor{login __typename}}}}}}}",
+        variables: {o: $o, r: $r, n: $n}}')" | jq -r '
+        [.data.repository.issue.timelineItems.nodes[] | select(.label.name == "aetherclaude-eligible")] | last
+        | if . == null then "unknown"
+          elif .actor.__typename == "User" and .actor.login != "AetherClaude" then "person"
+          else "other" end' 2>/dev/null) || answer=""
+    echo "${answer:-unknown}"
+}
+
 add_label() {
     local issue_number="$1" label="$2" token="$3"
     github_api_body POST "/repos/${REPO}/issues/${issue_number}/labels" "$token" \
@@ -1507,7 +1506,7 @@ list_pr_files for the remainder before commenting on anything below this point]"
     # Fetch Copilot and other reviewer comments for context
     local copilot_comments=""
     copilot_comments=$(github_api GET "/repos/${REPO}/pulls/${pr_number}/comments?per_page=50" "$token" | \
-        jq -r '.[] | "[\(.user.login)] \(.path // ""):\(.line // "") — \(.body)"' 2>/dev/null | head -30 || echo "")
+        comments_text | head -100 || echo "")
 
     # Commit signature status — main requires verified signatures, so
     # the review walks unsigned authors through setup. Checked
@@ -1940,7 +1939,7 @@ print('yes' if row else '')
         # Fetch Copilot and other reviewer comments for context
         local copilot_comments=""
         copilot_comments=$(github_api GET "/repos/${REPO}/pulls/${pr_number}/comments?per_page=50" "$token" | \
-            jq -r '.[] | "[\(.user.login)] \(.path // ""):\(.line // "") — \(.body)"' 2>/dev/null | head -30 || echo "")
+            comments_text | head -100 || echo "")
 
         local ci_log="$LOGDIR/ci-explain-${pr_number}-$(date +%Y%m%d-%H%M%S).log"
 
@@ -2504,7 +2503,7 @@ skill_process_issues() {
 
             local issue_body issue_comments
             issue_body=$(sanitize_input "$(echo "$issue_data" | jq -r '.body // "No body"')")
-            issue_comments=$(sanitize_input "$(github_api GET "/repos/${REPO}/issues/${number}/comments" "$token" | jq -r '.[] | "[\(.user.login)] \(.body)"' 2>/dev/null || echo "No comments")")
+            issue_comments=$(sanitize_input "$(github_api GET "/repos/${REPO}/issues/${number}/comments" "$token" | comments_text || echo "No comments")")
 
             # Pre-download any GitHub-hosted attachments so Claude can
             # Read them locally — its sandbox blocks WebFetch outbound.
@@ -2631,7 +2630,7 @@ skill_process_issues() {
                 log "Issue #${number} — user replied, running continue-triage"
                 local issue_body issue_comments
                 issue_body=$(sanitize_input "$(echo "$issue_data" | jq -r '.body // "No body"')")
-                issue_comments=$(sanitize_input "$(github_api GET "/repos/${REPO}/issues/${number}/comments?per_page=50" "$token" | jq -r '.[] | "[\(.user.login) \(.created_at)] \(.body)"' 2>/dev/null || echo "No comments")")
+                issue_comments=$(sanitize_input "$(github_api GET "/repos/${REPO}/issues/${number}/comments?per_page=50" "$token" | comments_text || echo "No comments")")
                 local attachments_section
                 attachments_section=$(prepare_attachments "$number" "$token")
 
@@ -2766,12 +2765,31 @@ except Exception:
                 break
             fi
 
+            # Only a person's label starts a fix.
+            local _eligible_by
+            _eligible_by=$(eligible_set_by "$number" "$token")
+            if [ "$_eligible_by" = "other" ]; then
+                log "Issue #${number} — aetherclaude-eligible was not set by a person; punting to maintainer"
+                remove_label "$number" "aetherclaude-eligible" "$token"
+                add_label "$number" "maintainer-review" "$token"
+                remove_label "$number" "claude-active" "$token"
+                record_action "$number" "implement" "maintainer-review" "skipped" "aetherclaude-eligible not set by a person"
+                set_state "issue_${number}_state" "maintainer-review"
+                issue_state="maintainer-review"
+                processed=$((processed + 1))
+                break
+            elif [ "$_eligible_by" != "person" ]; then
+                log "Issue #${number} — GitHub didn't say who set aetherclaude-eligible; a later run tries again"
+                rm -f "$(implement_lock_file "$number")"
+                break
+            fi
+
             log "IMPLEMENT: Fixing issue #${number}"
             add_label "$number" "claude-active" "$token"
 
             local issue_body issue_comments
             issue_body=$(sanitize_input "$(echo "$issue_data" | jq -r '.body // "No body"')")
-            issue_comments=$(sanitize_input "$(github_api GET "/repos/${REPO}/issues/${number}/comments" "$token" | jq -r '.[] | "[\(.user.login)] \(.body)"' 2>/dev/null || echo "No comments")")
+            issue_comments=$(sanitize_input "$(github_api GET "/repos/${REPO}/issues/${number}/comments" "$token" | comments_text || echo "No comments")")
 
             local issue_log="$LOGDIR/issue-${number}-$(date +%Y%m%d-%H%M%S).log"
 
@@ -2783,14 +2801,14 @@ except Exception:
             if [ -n "${rejected_pr:-}" ]; then
                 local rejected_pr_review
                 rejected_pr_review=$(github_api GET "/repos/${REPO}/pulls/${rejected_pr}/reviews" "$token" | \
-                    jq -r '.[] | "[\(.user.login)] \(.body // "")"' 2>/dev/null || echo "")
+                    comments_text || echo "")
                 local rejected_pr_comments
                 rejected_pr_comments=$(github_api GET "/repos/${REPO}/issues/${rejected_pr}/comments" "$token" | \
-                    jq -r '.[] | "[\(.user.login)] \(.body)"' 2>/dev/null || echo "")
+                    comments_text || echo "")
                 retry_context="
 IMPORTANT: A previous PR was REJECTED. Address the feedback:
-${rejected_pr_review:-No review comments}
-${rejected_pr_comments:-No comments}"
+$(github_text "$(sanitize_input "${rejected_pr_review:-No review comments}
+${rejected_pr_comments:-No comments}")")"
             fi
             if [ "${merged_prs:-0}" -gt 0 ]; then
                 retry_context="${retry_context}
@@ -3498,7 +3516,7 @@ if [ -f "$MENTION_FILE" ]; then
 
             mention_title=$(echo "$mention_data" | jq -r '.title // "Unknown"')
             mention_body=$(sanitize_input "$(echo "$mention_data" | jq -r '.body // "No body"')")
-            mention_comments=$(sanitize_input "$(github_api GET "/repos/${REPO}/issues/${MENTION_NUMBER}/comments?per_page=20" "$APP_TOKEN" | jq -r '.[] | "[\(.user.login)] \(.body)"' 2>/dev/null || echo "No comments")")
+            mention_comments=$(sanitize_input "$(github_api GET "/repos/${REPO}/issues/${MENTION_NUMBER}/comments?per_page=20" "$APP_TOKEN" | comments_text || echo "No comments")")
 
             mention_log="$LOGDIR/mention-${MENTION_NUMBER}-$(date +%Y%m%d-%H%M%S).log"
 

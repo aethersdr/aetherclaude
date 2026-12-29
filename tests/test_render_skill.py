@@ -37,9 +37,9 @@ def _defs(script, names):
     return '\n'.join(_function(src, n) for n in names)
 
 
-RUN_AGENT = _defs('run-agent.sh', ['substitute_vars', 'render_skill',
-                                   'read_skill_goal', 'render_skill_full'])
-BATCH = _defs('batch-triage.sh', ['substitute_vars', 'render_skill'])
+SHARED = f'source "{_BIN}/prompt-text.sh"\nGITHUB_TEXT=""\n'
+RUN_AGENT = SHARED + _defs('run-agent.sh', ['render_skill', 'read_skill_goal', 'render_skill_full'])
+BATCH = SHARED + _defs('batch-triage.sh', ['render_skill'])
 
 
 def render(defs, template, *pairs, fn='render_skill', extra=''):
