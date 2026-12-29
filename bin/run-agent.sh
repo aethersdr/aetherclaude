@@ -700,8 +700,7 @@ run_claude() {
     # UserPromptSubmit hook scans the prompt for secrets, and the rules'
     # own examples (`mongodb://user:pass@host`) trip it.
     local system_append="${GITHUB_NOTE:-}${4:+${GITHUB_NOTE:+$'\n\n'}$4}"
-    # Under bypassPermissions --allowedTools limits nothing, so writing tools
-    # that the caller's list leaves out are denied by name.
+    # Writing tools that the caller's list leaves out are denied by name.
     local denied="" _t
     [[ ",$allowed_tools," == *,Edit,* ]] || denied+=",Edit,NotebookEdit"
     [[ ",$allowed_tools," == *,Write,* ]] || denied+=",Write"

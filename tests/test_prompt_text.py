@@ -43,7 +43,12 @@ class GitHubText(unittest.TestCase):
     def test_every_text_from_github_is_marked(self):
         marked = set(bash('echo $GITHUB_TEXT').split())
         used = {n for f in (ROOT / 'skills').glob('*.md') for n in re.findall(r'\$\{([A-Z_]+)\}', f.read_text())}
-        self.assertEqual({n for n in used if re.search('TITLE|BODY|COMMENTS|DIFF|FILES|COMMITS|RESULTS|ITEMS', n)}, marked)
+        # Written by our own scripts, or a plain name, number, path or date.
+        ours = {'AETHER_SETTINGS_SOURCES', 'ATTACHMENTS', 'AUDIT_NOTE', 'BLAST_RADIUS', 'BRANCH', 'BUILD_REPORT', 'CODEGUARD_FINDINGS',
+                'DISC_AUTHOR', 'DISC_CATEGORY', 'DISC_NUMBER', 'HEAD_SHA', 'ISSUE_AUTHOR', 'ISSUE_NUMBER', 'LAST_UPDATED',
+                'MENTION_NUMBER', 'PR_AUTHOR', 'PR_HEAD_PATH', 'PR_NUMBER', 'REPO_PACK', 'RETRY_CONTEXT', 'REVIEW_GOAL',
+                'REVIEW_POSTING', 'SECURITY_AUDIT', 'WORKSPACE'}
+        self.assertEqual(used - ours, marked)
         # Every other list of comments goes through comments_text too.
         self.assertNotRegex(RUN + BATCH, r'user\.login\)[^"]*\] ')
         self.assertIn('$GITHUB_NOTE', BATCH)
