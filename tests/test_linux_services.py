@@ -65,6 +65,26 @@ class LinuxServices(unittest.TestCase):
                 dispatch.unit_for(key)
 
 
+class AgentAccount(unittest.TestCase):
+    """What the units that run as aetherclaude see of DefenseClaw's folder and Claude's sign-in."""
+    def test_units(self):
+        root = Path(__file__).resolve().parents[1] / 'config'
+        orchestrator = {line.split()[0] for line in (root / 'orchestrator-account/units').read_text().splitlines()
+                        if line.endswith(' orchestrator.conf')}
+        seen = {}
+        for unit in sorted((root / 'systemd').glob('*.service')):
+            lines = unit.read_text().splitlines()
+            if 'User=aetherclaude' in lines and unit.name not in orchestrator:
+                seen[unit.name] = {path.lstrip('-') for line in lines if line.startswith('InaccessiblePaths=')
+                                   for path in line.split('=', 1)[1].split()}, 'PrivatePIDs=yes' in lines
+        defenseclaw, sign_in = '/home/aetherclaude/.connector-state/.defenseclaw', '/var/lib/ac-sign-in'
+        self.assertEqual(seen, {
+            'ac-claude@.service': (set(), True),  # a home of its own; see test_claude_run.py
+            'ac-dc-gateway.service': ({sign_in}, False),
+            'ac-dc-rotate.service': ({sign_in}, False),
+            'ac-task@.service': ({defenseclaw, sign_in}, True)})
+
+
 class Passkeys(unittest.TestCase):
     """Plays the browser and its authenticator with a key made here."""
     def setUp(self):

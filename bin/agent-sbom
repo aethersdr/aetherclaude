@@ -275,26 +275,14 @@ def collect_llm() -> list[dict[str, Any]]:
         ),
     })
 
-    # Anthropic OAuth — record presence + scopes (no token value)
-    creds = Path("/var/lib/ac-sign-in/.credentials.json")
-    scopes = ""
-    if creds.exists():
-        try:
-            with creds.open() as f:
-                cd = json.load(f)
-            scopes = " ".join(cd.get("claudeAiOauth", {}).get("scopes", []) or [])
-        except (OSError, json.JSONDecodeError):
-            pass
     out.append({
         "bom-ref": _ref("anthropic-oauth"),
         "type": "data",
         "name": "anthropic-oauth-token",
-        "version": "scoped" if scopes else "unconfigured",
-        "description": "Anthropic OAuth credential (scopes shown; value never serialized).",
+        "description": "Claude's sign-in. Only Claude's own service reads it.",
         "properties": _props(
             ("layer", "5-llm"),
             ("role", "credential"),
-            ("scopes", scopes),
         ),
     })
     return out

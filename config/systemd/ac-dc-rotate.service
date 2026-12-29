@@ -14,3 +14,4 @@ PrivateNetwork=yes
 PrivateTmp=yes
 ProtectSystem=strict
 ReadWritePaths=/home/aetherclaude /srv/aetherclaude/logs
+InaccessiblePaths=-/var/lib/ac-sign-in
