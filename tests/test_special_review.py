@@ -27,7 +27,7 @@ def load(name):
 
 pr_review = load('post_review')
 SHA = 'a' * 40
-GRANT = {'id': 'g1', 'pr': 7, 'sha': SHA, 'model': 'claude-opus-5-6', 'effort': 'high', 'merge': True, 'at': 1000}
+GRANT = {'id': 'g1', 'pr': 7, 'sha': SHA, 'model': 'claude-opus-5-6', 'effort': 'high', 'merge': True, 'dismiss': True, 'at': 1000}
 
 
 def message(decision='approve', blockers=(), items=()):
@@ -102,6 +102,25 @@ class Posting(unittest.TestCase):
                                       'resolveReviewThread', 'enablePullRequestAutoMerge'])
         self.assertEqual((gh.calls[0][1]['e'], gh.calls[0][1]['c'], gh.calls[-1][1]['h']), ('APPROVE', SHA, SHA))
         self.assertEqual(self.claims, 1)
+
+    def test_someone_elses_change_request_stands_unless_chosen(self):
+        for off in ({'dismiss': False}, {}):
+            gh = GitHub()
+            grant = {**{k: v for k, v in GRANT.items() if k != 'dismiss'}, **off}
+            state, text, _ = self.post(gh, self.verdict(gh), grant=grant)
+            self.assertEqual((state, gh.names()), ('commented', ['addPullRequestReview']))
+            self.assertEqual(gh.calls[0][1]['e'], 'COMMENT')
+            for words in (text, gh.calls[0][1]['b']):
+                self.assertIn('the change request of NF0T still stands', words)
+            # It still requests changes, and it needs no choice where only its own request or threads are open.
+            gh = GitHub()
+            self.assertEqual(self.post(gh, self.verdict(gh, blockers=['crash']), grant=grant)[0], 'changes_requested')
+            for reviews in ({'R_own': 'AetherClaude'}, {}):
+                gh = GitHub()
+                gh.reviews, gh.latest = dict(reviews), {w: 'CHANGES_REQUESTED' for w in reviews.values()}
+                self.assertEqual(self.post(gh, self.verdict(gh), grant=grant)[0], 'approved')
+                self.assertEqual(gh.names(), ['addPullRequestReview', *['dismissPullRequestReview'] * len(reviews),
+                                              'resolveReviewThread', 'enablePullRequestAutoMerge'])
 
     def test_auto_merge_can_be_left_off(self):
         for fail in ({}, {'enablePullRequestAutoMerge': 'Pull request is in clean status'},
@@ -419,7 +438,10 @@ class Console(unittest.TestCase):
         page, source = (ROOT / 'bin/admin.html').read_text(), (ROOT / 'bin/dispatch.py').read_text()
         dialog = page[page.index('<dialog'):page.index('</dialog>')]
         self.assertIn('<input id="merge" type="checkbox">', dialog)
-        self.assertIn("$('merge').checked=false;merge()", page)
+        self.assertIn('<input id="dismiss" type="checkbox">', dialog)
+        self.assertIn("$('merge').checked=$('dismiss').checked=false;", page)
+        for state in set(re.findall(r"return '(\w+)', f?'", (ROOT / 'bin/post_review.py').read_text())) | {'commented'}:
+            self.assertIn(state + ':[', page)
         for name in ('model', 'effort'):
             self.assertIn(f'<select id="{name}">', dialog)
             options = re.findall(r'value="([^"]+)"', re.search(f'<select id="{name}">(.*?)</select>', page)[1])

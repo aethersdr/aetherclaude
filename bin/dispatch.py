@@ -4,7 +4,7 @@ A request is a job name, or a passkey message: "passkey-challenge",
 "passkey-register <payload>", "batch-triage <payload>", "special-review
 <payload>" or "admin-login <payload>", where the payload is base64url JSON from the browser. The challenge
 for a special review ("passkey-challenge <request>") is good only for the PR,
-commit, model, effort and auto-merge choice in that request, and one for the admin console's sign-in
+commit, model, effort and choices in that request, and one for the admin console's sign-in
 ("passkey-challenge admin-login") only for that. Signatures are checked here, against keys an
 administrator approved on this host, so the account that sends requests can
 neither start a batch by itself nor add a key.
@@ -243,13 +243,16 @@ def about(data, cred):
 
 
 def review_request(text):
-    """The PR, commit, model, effort and auto-merge choice of a special review."""
+    """The PR, commit, model and effort of a special review, and whether it may merge
+    and dismiss other people's change requests."""
     r = json.loads(decode(text))
+    if isinstance(r, dict):
+        r.setdefault('dismiss', False)
     if (not isinstance(r, dict) or type(r.get('pr')) is not int or not 0 < r['pr'] < 10**9
             or not re.fullmatch(r'[0-9a-f]{40}', str(r.get('sha')))
-            or type(r.get('merge')) is not bool or r.get('model') not in REVIEW_MODELS or r.get('effort') not in REVIEW_EFFORTS):
+            or type(r.get('merge')) is not bool or type(r['dismiss']) is not bool or r.get('model') not in REVIEW_MODELS or r.get('effort') not in REVIEW_EFFORTS):
         raise ValueError('invalid review request')
-    return {k: r[k] for k in ('pr', 'sha', 'model', 'effort', 'merge')}
+    return {k: r[k] for k in ('pr', 'sha', 'model', 'effort', 'merge', 'dismiss')}
 
 
 def active(unit):

@@ -43,7 +43,9 @@ dialog p{margin-bottom:10px}details{margin-top:18px}summary{cursor:pointer;color
 <label>Model<select id="model"><option value="claude-opus-5-6">Opus 5.6</option><option value="claude-fable-5-2">Fable 5.2</option></select></label>
 <label>Effort<select id="effort"><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="xhigh">Extra high</option><option value="max">Max</option></select></label>
 </div>
-<p>If nothing is left to fix, AetherClaude approves, <b>dismisses every other change request</b>, and resolves the open threads. Otherwise it requests changes and lists what is open.</p>
+<p>If nothing is left to fix, AetherClaude approves and resolves the open threads. Otherwise it requests changes and lists what is open.</p>
+<label class="check"><input id="dismiss" type="checkbox"> Dismiss other people's change requests on approval</label>
+<p id="dismiss-d" class="m"></p>
 <label class="check"><input id="merge" type="checkbox"> Arm auto-merge after an approval</label>
 <p id="merge-d" class="m"></p>
 <div class="acts"><button id="ask-no">Cancel</button><button id="ask-yes" class="go">Start with passkey</button></div></dialog>
@@ -60,7 +62,7 @@ $('log').replaceChildren(...d.audit.map(e=>{const tr=el('tr'),l=el('td');if(e.ur
 if(!d.audit.length){const tr=el('tr');tr.append(el('td','m','Nothing recorded yet.'));$('log').append(tr)}}catch(e){msg('The audit log could not be loaded: '+e.message)}}
 async function post(path,body){const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});return {status:r.status,...await r.json()}}
 const CHECKS={SUCCESS:['good','Passed'],FAILURE:['crit','Failed'],ERROR:['crit','Failed'],PENDING:['warn','Running'],EXPECTED:['warn','Waiting'],NONE:['m','None']};
-const STATES={running:['warn','In progress'],approved:['good','Approved'],changes_requested:['warn','Changes requested'],incomplete:['crit','Approved, not finished'],stopped:['crit','Not posted'],error:['crit','Not posted'],failed:['crit','Failed']};
+const STATES={running:['warn','In progress'],approved:['good','Approved'],commented:['warn','Commented'],changes_requested:['warn','Changes requested'],incomplete:['crit','Approved, not finished'],stopped:['crit','Not posted'],error:['crit','Not posted'],failed:['crit','Failed']};
 const pick=(id,v)=>{const o=[...$(id).options].find(o=>o.value===v);return o?o.text:v};
 function row(p){
 const tr=el('tr'),pr=el('td'),ch=el('td'),rv=el('td'),sp=el('td'),ac=el('td');
@@ -71,7 +73,7 @@ else rv.append(p.decision==='APPROVED'?el('div','good','Approved'):el('div','m',
 if(p.threads)rv.append(el('div','warn',p.threads+(p.threads===1?' open thread':' open threads')));
 if(p.auto_merge)rv.append(el('div','good','Auto-merge armed'));
 const r=p.review;
-if(r){const s=STATES[r.state]||['m',r.state];sp.append(el('div',s[0],s[1]),el('div','m',pick('model',r.model)+', '+pick('effort',r.effort).toLowerCase()+(r.merge===false?', no auto-merge':'')+' · '+r.sha.slice(0,7)));
+if(r){const s=STATES[r.state]||['m',r.state];sp.append(el('div',s[0],s[1]),el('div','m',pick('model',r.model)+', '+pick('effort',r.effort).toLowerCase()+(r.merge===false?', no auto-merge':'')+(r.dismiss?', may dismiss':'')+' · '+r.sha.slice(0,7)));
 if(r.state!=='running')sp.append(el('div','m',r.message));if(r.url)sp.append(link(r.url,'Open review'));if(r.trace_id)sp.append(el('div'));if(r.trace_id)sp.lastChild.append(walk(r.trace_id));
 if(r.sha!==p.sha&&r.state!=='running')sp.append(el('div','warn','New commits since. Ready for another review.'));}
 else sp.append(el('div','m','None yet'));
@@ -84,9 +86,10 @@ if(!list.length){const td=el('td','m',prs.length?'No PR matches.':'No open PRs.'
 $('rows').replaceChildren(...list.map(row))}
 async function load(){try{const r=await fetch('/api/admin/prs');if(r.status===401)return location.reload();const d=await r.json();if(!r.ok)throw new Error(d.message);prs=d.prs;draw()}catch(e){msg('The list could not be loaded: '+e.message)}}
 function merge(){$('merge-d').textContent=$('merge').checked?'The PR merges once GitHub has nothing left to wait for, which can be right away.':'Someone merges the PR later, unless auto-merge is already armed on it.'}
+function dismiss(p){const who=p.objections.filter(o=>o!=='AetherClaude').join(', ');$('dismiss-d').textContent=who?($('dismiss').checked?'Overrules the change request of '+who+' if AetherClaude finds it resolved.':'The change request of '+who+' stands, so a clean review is only posted as a comment.'):'Nobody else has requested changes now. If someone does, leaving this off keeps their request.'}
 function ask(p){$('ask-t').textContent='Review #'+p.number;
-$('merge').checked=false;merge();$('ask-d').textContent=p.title+' ('+p.sha.slice(0,7)+')';
-$('ask-yes').onclick=()=>{$('ask').close();const what={pr:p.number,sha:p.sha,model:$('model').value,effort:$('effort').value,merge:$('merge').checked};run(()=>review(what))};$('ask').showModal()}
+$('merge').checked=$('dismiss').checked=false;merge();dismiss(p);$('dismiss').onchange=()=>dismiss(p);$('ask-d').textContent=p.title+' ('+p.sha.slice(0,7)+')';
+$('ask-yes').onclick=()=>{$('ask').close();const what={pr:p.number,sha:p.sha,model:$('model').value,effort:$('effort').value,merge:$('merge').checked,dismiss:$('dismiss').checked};run(()=>review(what))};$('ask').showModal()}
 async function run(f){busy=true;draw();msg('Waiting for your passkey…');
 try{await f()}catch(e){msg(e.name==='NotAllowedError'?'The passkey request was cancelled or timed out.':'It failed: '+e.message)}
 busy=false;await load()}
