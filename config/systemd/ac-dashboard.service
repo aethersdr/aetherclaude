@@ -30,6 +30,8 @@ ProtectSystem=strict
 ProtectHome=tmpfs
 BindPaths=/run/ac-dashboard/data:/srv/aetherclaude/data
 BindPaths=/run/ac-dashboard/state:/srv/aetherclaude/state
+# Results of special reviews are read, never written, here.
+BindReadOnlyPaths=/run/ac-dashboard/state/reviews:/srv/aetherclaude/state/reviews
 BindPaths=/run/ac-dashboard/logs:/srv/aetherclaude/logs
 BindPaths=/run/ac-dashboard/run:/run/aetherclaude
 BindPaths=/run/ac-dashboard/graph:/srv/aetherclaude/graph

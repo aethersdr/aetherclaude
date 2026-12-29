@@ -131,6 +131,8 @@ def format_cost(usd):
 
 
 def format_footer(model, usd):
+    # The name comes from the session's transcript.
+    model = model if re.fullmatch(r'[\w.\[\]-]{1,60}', model) else 'unknown'
     return (
         '\n\n---\n'
         '<sub>\U0001f916 aethersdr-agent · cost: '

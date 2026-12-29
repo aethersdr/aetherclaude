@@ -71,7 +71,8 @@ class Passkeys(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.dir, self.started, self.active = Path(tmp.name), [], 'inactive'
-        for target, name, value in ((dispatch, 'STATE_DIR', self.dir), (dispatch, 'AUDIT_LOG', self.dir / 'log/passkey.jsonl'),
+        (self.dir / 'run').mkdir()
+        for target, name, value in ((dispatch, 'STATE_DIR', self.dir), (dispatch, 'RUN_DIR', self.dir / 'run'), (dispatch, 'AUDIT_LOG', self.dir / 'log/passkey.jsonl'),
                                     (dispatch, 'start', self.started.append),
                                     (dispatch.subprocess, 'run', lambda *a, **k: mock.Mock(stdout=self.active + '\n'))):
             patch = mock.patch.object(target, name, value)
@@ -181,6 +182,9 @@ class Passkeys(unittest.TestCase):
             self.assertEqual(self.started, ['ac-run@review-42.service'])
             grant = json.loads((self.dir / 'reviews/42.json').read_text())
             self.assertEqual({k: grant[k] for k in self.REVIEW}, self.REVIEW)
+            # The run reads the same choice, from a file that others cannot change.
+            self.assertEqual(json.loads((self.dir / 'run/42.json').read_text()), grant)
+            self.assertEqual([p.stat().st_mode & 0o777 for p in (self.dir / 'run/42.json', self.dir / 'reviews/42.json')], [0o644, 0o600])
             self.active = 'active'
             self.assertEqual(self.review(), 'running')
             self.assertEqual(json.loads((self.dir / 'reviews/42.json').read_text()), grant)
@@ -240,6 +244,9 @@ class Passkeys(unittest.TestCase):
                 dispatch.review_request(dispatch.encode(json.dumps({**self.REVIEW, **bad}).encode()))
         self.assertEqual(dispatch.unit_for('post-review-42'), 'ac-review-post@42.service')
         with self.assertRaises(ValueError):
+            dispatch.handle('post-review-42', 0, 'acdash')
+        self.assertEqual((dispatch.handle('post-review-42', 0, 'acorch'), self.started), ('queued', ['ac-review-post@42.service']))
+        with self.assertRaises(ValueError):
             dispatch.unit_for('review-42')
 
     def test_malformed_requests(self):
@@ -290,7 +297,7 @@ class PasskeyRequests(unittest.TestCase):
             self.assertEqual(list(Path(tmp).iterdir()), [])
             status, _, sent = self.post(body, 'queued', '/api/special-review')
             self.assertEqual(status, 202)
-            stored = json.loads(Path(tmp, 'reviews/42.json').read_text())
+            stored = json.loads(Path(tmp, 'review-requests/42.json').read_text())
             self.assertEqual({k: stored[k] for k in asked}, asked)
             self.assertEqual(stored['id'], hashlib.sha256(sent[0].split(' ')[1].encode()).hexdigest()[:16])
             self.assertEqual(Path(tmp, 'trigger-event.review-42').read_text(), 'special_review:requested')
