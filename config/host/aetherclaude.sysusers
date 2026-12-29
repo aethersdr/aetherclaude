@@ -8,3 +8,5 @@ u       acgraph       -    "Code graph extractor"  /srv/aetherclaude/graph-sourc
 u       acreview      -    "Posts approved PR reviews"  /  /usr/bin/nologin
 u       acgithub      -    "GitHub tools for the agent"  /  /usr/bin/nologin
 u       acdash        -    "Dashboard"  /  /usr/bin/nologin
+# The number is fixed: the host's firewall names it.
+u       acmacci       951  "Backup Mac runner controller"  /  /usr/bin/nologin
