@@ -9,8 +9,13 @@ commit, model, effort and auto-merge choice in that request, and one for the adm
 administrator approved on this host, so the account that sends requests can
 neither start a batch by itself nor add a key.
 
-  sudo python3 -I /usr/local/lib/aetherclaude/dispatch.py --approve-passkey
-  sudo python3 -I /usr/local/lib/aetherclaude/dispatch.py --remove-passkeys
+  sudo python3 -I /usr/local/lib/aetherclaude/dispatch.py COMMAND
+
+  --add-passkey NAME          invite one person to add a passkey, then approve it
+  --list-passkeys             each passkey's ID, owner and last use
+  --name-passkey ID NAME      record who owns a passkey
+  --remove-passkey ID         remove one; its sign-ins end at once
+  --remove-passkeys           remove them all
 """
 import base64
 import contextlib
@@ -38,8 +43,7 @@ BATCH_UNIT = 'ac-task@batch-triage.service'
 RP_ID = 'dashboard.aethersdr.com'
 ORIGIN = f'https://{RP_ID}'
 CHALLENGE_SECONDS = 3 * 60
-PENDING_SECONDS = 15 * 60
-MAX_PENDING = 50
+INVITE_SECONDS = 15 * 60
 MAX_REQUEST = 8192
 REVIEWER_TOKEN = Path('/etc/aetherclaude/secrets/reviewer-token.cred')
 REVIEW_MODELS = ('claude-opus-5-6', 'claude-fable-5-2')
@@ -137,16 +141,15 @@ def use_challenge(data, text, now, purpose):
     data['used'][encode(raw)] = until
 
 
-def check_response(data, msg, kind, now, purpose=''):
-    """Check what a browser signed or created for this site, with the user verified."""
+def check_response(msg, kind):
+    """(authenticator data, challenge) of what a browser signed or created for this site, with the user verified."""
     client = json.loads(decode(msg['client']))
     if client.get('type') != kind or client.get('origin') != ORIGIN or client.get('crossOrigin'):
         raise ValueError('wrong origin or type')
     auth = decode(msg['auth'])
     if len(auth) < 37 or auth[:32] != hashlib.sha256(RP_ID.encode()).digest() or auth[32] & 5 != 5:
         raise ValueError('wrong site or user not verified')
-    use_challenge(data, client.get('challenge'), now, purpose)
-    return auth
+    return auth, client.get('challenge')
 
 
 def load_key(der):
@@ -170,6 +173,35 @@ def verify(der, signature, signed):
         key.verify(signature, signed, ec.ECDSA(hashes.SHA256()))
 
 
+def cose_key(der):
+    """The key as an authenticator writes it (COSE_Key in CTAP2's canonical CBOR)."""
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    key = load_key(der)
+    n = key.public_numbers()
+    if isinstance(key, rsa.RSAPublicKey):
+        size, e = (key.key_size + 7) // 8, n.e.to_bytes((n.e.bit_length() + 7) // 8, 'big')
+        return (bytes.fromhex('a401030339010020') + b'\x59' + struct.pack('>H', size) + n.n.to_bytes(size, 'big')
+                + b'\x21' + bytes([0x40 + len(e)]) + e)
+    return (bytes.fromhex('a5010203262001215820') + n.x.to_bytes(32, 'big')
+            + bytes.fromhex('225820') + n.y.to_bytes(32, 'big'))
+
+
+def check_attested(auth, cred, der):
+    """The authenticator data must name this credential and this key."""
+    data = struct.pack('>H', len(cred)) + cred + cose_key(der)
+    if not auth[32] & 0x40 or not auth[53:].startswith(data):
+        raise ValueError('the key is not the one in the authenticator data')
+    # Only announced extensions may follow.
+    if bool(auth[32] & 0x80) != (len(auth) > 53 + len(data)):
+        raise ValueError('unexpected authenticator data')
+
+
+def new_code():
+    """A random code of 60 bits, easy to type."""
+    text = base64.b32encode(os.urandom(8)).decode()[:12]
+    return '-'.join((text[:4], text[4:8], text[8:]))
+
+
 def key_code(cred, der):
     """Short code for one credential, shown in the browser and typed on the host."""
     text = base64.b32encode(hashlib.sha256(cred.encode() + b'\0' + der).digest()).decode()[:12]
@@ -178,23 +210,36 @@ def key_code(cred, der):
 
 def register(payload, now):
     msg = json.loads(decode(payload))
-    cred, der = encode(decode(msg['id'])), decode(msg['key'])
-    load_key(der)
     with state() as data:
-        check_response(data, msg, 'webauthn.create', now)
-        data['pending'] = {k: v for k, v in data['pending'].items() if v['until'] >= now}
-        if len(data['pending']) >= MAX_PENDING:
-            return 'full'
-        code = key_code(cred, der)
-        data['pending'][code] = {'id': cred, 'key': encode(der), 'until': now + PENDING_SECONDS}
-    return f'code {code}'
+        # Without an invitation nothing else is looked at or stored. Each one takes one passkey.
+        invite = data.get('invite') or {}
+        if ('id' in invite or invite.get('until', 0) < now
+                or not hmac.compare_digest(invite['code'].encode(), msg['invite'].strip().upper().encode())):
+            raise ValueError('no such invitation')
+        raw, der = decode(msg['id']), decode(msg['key'])
+        auth, challenge = check_response(msg, 'webauthn.create')
+        check_attested(auth, raw, der)
+        if encode(raw) in data['keys']:
+            raise ValueError('already approved')
+        use_challenge(data, challenge, now, '')
+        invite.update(id=encode(raw), key=encode(der))
+        audit(now, 'requested', key=encode(raw)[:8], name=invite['name'])
+    return f'code {key_code(encode(raw), der)}'
 
 
 def check_passkey(msg, now, purpose=''):
+    """What the audit log says about the passkey, once its signature is right."""
     with state() as data:
-        der = decode(data['keys'][msg['id']])
-        auth = check_response(data, msg, 'webauthn.get', now, purpose)
-    verify(der, decode(msg['signature']), auth + hashlib.sha256(decode(msg['client'])).digest())
+        auth, challenge = check_response(msg, 'webauthn.get')
+        verify(decode(data['keys'][msg['id']]), decode(msg['signature']), auth + hashlib.sha256(decode(msg['client'])).digest())
+        # Last: only an approved passkey can use up a challenge.
+        use_challenge(data, challenge, now, purpose)
+        return about(data, msg['id'])
+
+
+def about(data, cred):
+    name = data.get('names', {}).get(cred)
+    return {'key': cred[:8], **({'name': name} if name else {})}
 
 
 def review_request(text):
@@ -212,7 +257,7 @@ def active(unit):
                           text=True, check=True, timeout=8).stdout.strip() not in ('inactive', 'failed')
 
 
-def start_review(review, payload, key, now):
+def start_review(review, payload, who, now):
     """Record what was approved, for the service that posts the review, and start the run."""
     unit = f"ac-run@review-{review['pr']}.service"
     if not REVIEWER_TOKEN.is_file():
@@ -221,9 +266,9 @@ def start_review(review, payload, key, now):
         return 'running'
     folder = STATE_DIR / 'reviews'
     folder.mkdir(mode=0o700, exist_ok=True)
-    grant = {**review, 'id': hashlib.sha256(payload.encode()).hexdigest()[:16], 'at': now}
+    grant = {**review, 'key': who['key'], 'id': hashlib.sha256(payload.encode()).hexdigest()[:16], 'at': now}
     # Logged first: a grant never exists without its record.
-    audit(now, 'review', key=key, **{k: v for k, v in grant.items() if k != 'at'})
+    audit(now, 'review', **{**grant, **who, 'at': now})
     replace(folder / f"{review['pr']}.json", json.dumps(grant))
     replace(RUN_DIR / f"{review['pr']}.json", json.dumps(grant), 0o644)
     start(unit)
@@ -244,52 +289,123 @@ def handle(request, now, caller=''):
             review_request(payload)
         with state() as data:
             return ' '.join(['challenge', new_challenge(data['secret'], now, payload), *data['keys']])
+    if job == 'passkey-active':
+        with state() as data:
+            return 'active' if payload in data['keys'] else 'removed'
     if job not in ('batch-triage', 'passkey-register', 'special-review', 'admin-login'):
         start(unit_for(request))
         return 'queued'
     try:
         if job == 'passkey-register':
-            reply = register(payload, now)
-            if reply != 'full':
-                audit(now, 'requested', key=json.loads(decode(payload))['id'][:8])
-            return reply
+            return register(payload, now)
         msg = json.loads(decode(payload))
         review = review_request(msg['request']) if job == 'special-review' else None
-        check_passkey(msg, now, msg['request'] if review else 'admin-login' if job == 'admin-login' else '')
+        who = check_passkey(msg, now, msg['request'] if review else 'admin-login' if job == 'admin-login' else '')
     except Exception as e:
         print(f'{job} refused: {type(e).__name__}', file=sys.stderr)
         audit_refusal(now, job)
         return 'refused'
-    key = msg['id'][:8]
     if job == 'admin-login':
-        audit(now, 'sign-in', key=key)
+        audit(now, 'sign-in', **who)
         return 'signed-in'
     if review:
-        return start_review(review, payload, key, now)
+        return start_review(review, payload, who, now)
     if active(BATCH_UNIT):
         return 'running'
-    audit(now, 'batch-triage', key=key)
+    audit(now, 'batch-triage', **who)
     start(BATCH_UNIT)
     return 'queued'
 
 
-def approve_passkey():
-    code = input('Code shown in the browser: ').strip().upper()
+def operator():
+    return os.environ.get('SUDO_USER', 'root')
+
+
+def owner(name):
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}', name):
+        sys.exit('A name has up to 40 letters, digits, spaces, dots, dashes or underscores.')
+    return name
+
+
+def find(data, short):
+    """The one approved passkey whose ID starts like this."""
+    found = [k for k in data['keys'] if len(short) >= 8 and k.startswith(short)]
+    if len(found) != 1:
+        sys.exit('No single passkey has that ID. See --list-passkeys. Nothing was changed.')
+    return found[0]
+
+
+def add_passkey(name):
+    invite = {'code': new_code(), 'name': owner(name), 'until': int(time.time()) + INVITE_SECONDS}
     with state() as data:
-        key = data['pending'].get(code)
-        if not key or key['until'] < time.time():
-            sys.exit('No passkey with that code is waiting. Nothing was changed.')
-        del data['pending'][code]
-        data['keys'][key['id']] = key['key']
-        audit(int(time.time()), 'approved', key=key['id'][:8], by=os.environ.get('SUDO_USER', 'root'))
-        print(f"Passkey approved. {len(data['keys'])} in total.")
+        data.update(invite=invite, pending={})
+    print(f'Invitation for {name}, for one passkey, valid for 15 minutes: {invite["code"]}')
+    print(f'Open {ORIGIN}/admin, enter it under "Add a passkey", and create the passkey.')
+    try:
+        while True:
+            typed = input('Code shown in the browser (empty to stop): ').strip().upper()
+            with state() as data:
+                now = data.get('invite') or {}
+                if not typed or now.get('code') != invite['code'] or now['until'] < time.time():
+                    sys.exit('Stopped, or the invitation expired. No passkey was approved.')
+                if 'id' not in now or not hmac.compare_digest(key_code(now['id'], decode(now['key'])).encode(), typed.encode()):
+                    print('That is not the code of the passkey that was created with this invitation.')
+                    continue
+                data['keys'][now['id']] = now['key']
+                data.setdefault('names', {})[now['id']] = name
+                audit(int(time.time()), 'approved', **about(data, now['id']), by=operator())
+                print(f"Passkey {now['id'][:8]} of {name} approved. {len(data['keys'])} in total.")
+                return
+    finally:
+        with state() as data:
+            if (data.get('invite') or {}).get('code') == invite['code']:
+                del data['invite']
+
+
+def list_passkeys():
+    used = {}
+    if AUDIT_LOG.exists():
+        for line in AUDIT_LOG.read_text().splitlines():
+            entry = json.loads(line)
+            if entry['action'] in ('sign-in', 'review', 'batch-triage'):
+                used[entry['key']] = entry['at']
+    with state() as data:
+        for cred in data['keys']:
+            last = time.strftime('last used %Y-%m-%d %H:%M', time.localtime(used[cred[:8]])) if cred[:8] in used else 'no use on record'
+            print(f"{cred[:8]}  {data.get('names', {}).get(cred, '(no name)'):40}  {last}")
+
+
+def name_passkey(short, name):
+    with state() as data:
+        cred = find(data, short)
+        data.setdefault('names', {})[cred] = owner(name)
+        audit(int(time.time()), 'named', **about(data, cred), by=operator())
+    print(f'Passkey {cred[:8]} belongs to {name}.')
+
+
+def remove(data, cred):
+    """Take one passkey away, and every review it started that isn't posted yet."""
+    audit(int(time.time()), 'removed', **about(data, cred), by=operator())
+    del data['keys'][cred]
+    data.get('names', {}).pop(cred, None)
+    for grant in (STATE_DIR / 'reviews').glob('*.json'):
+        if json.loads(grant.read_text()).get('key') == cred[:8]:
+            grant.unlink()
+
+
+def remove_passkey(short):
+    with state() as data:
+        cred = find(data, short)
+        remove(data, cred)
+        print(f"Removed passkey {cred[:8]}. {len(data['keys'])} left.")
 
 
 def remove_passkeys():
     with state() as data:
         print(f"Removed {len(data['keys'])} passkey(s).")
-        audit(int(time.time()), 'removed', count=len(data['keys']), by=os.environ.get('SUDO_USER', 'root'))
-        data.update(keys={}, pending={})
+        for cred in list(data['keys']):
+            remove(data, cred)
+        data.update(pending={}, invite=None)
 
 
 def callers():
@@ -304,11 +420,13 @@ def callers():
 
 
 if __name__ == '__main__':
-    commands = {'--approve-passkey': approve_passkey, '--remove-passkeys': remove_passkeys}
+    commands = {'--add-passkey': (add_passkey, 1), '--list-passkeys': (list_passkeys, 0), '--name-passkey': (name_passkey, 2),
+                '--remove-passkey': (remove_passkey, 1), '--remove-passkeys': (remove_passkeys, 0)}
     if sys.argv[1:]:
-        if len(sys.argv) != 2 or sys.argv[1] not in commands:
-            sys.exit('usage: dispatch.py [--approve-passkey | --remove-passkeys]')
-        commands[sys.argv[1]]()
+        run, count = commands.get(sys.argv[1], (None, 0))
+        if not run or len(sys.argv) != 2 + count:
+            sys.exit(__doc__)
+        run(*sys.argv[2:])
         sys.exit()
     with socket.socket(fileno=0) as client:
         _, uid, _ = struct.unpack('3i', client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))

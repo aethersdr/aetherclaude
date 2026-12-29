@@ -198,9 +198,13 @@ python3 -I /usr/local/lib/aetherclaude/ac-deploy.py --dry-run   # as root: plan 
 
 New units are installed but not enabled.
 
-The dashboard's Batch Triage button needs a passkey. Choose **Add a passkey** in
-its dialog, then approve the code it shows on the host with
-`sudo python3 -I /usr/local/lib/aetherclaude/dispatch.py --approve-passkey`.
+The dashboard's Batch Triage button and the admin console need a passkey. To add
+one, run `sudo python3 -I /usr/local/lib/aetherclaude/dispatch.py --add-passkey NAME`
+on the host. It prints an invitation code for that person, who enters it at
+`/admin` under **Add a passkey**; then type the code their browser shows. An
+invitation is good for one passkey and 15 minutes. `--list-passkeys` shows the
+owners and the last use, `--name-passkey ID NAME` records an owner,
+`--remove-passkey ID` removes one and ends its sign-ins, and
 `--remove-passkeys` removes them all.
 
 The admin console at `/admin` opens only after signing in with an approved

@@ -31,7 +31,7 @@ dialog p{margin-bottom:10px}details{margin-top:18px}summary{cursor:pointer;color
 <p class="sub">Open AetherSDR pull requests. A special review can approve a PR or request changes. Each one needs your passkey and covers only the version shown here, so start it again after new commits.</p>
 <div class="bar">
 <label>Find<input id="find" type="search" placeholder="Number, title or author"></label>
-<button id="refresh">Refresh</button><button id="add">Add a passkey</button><button id="out">Sign out</button>
+<button id="refresh">Refresh</button><button id="out">Sign out</button>
 </div>
 <p id="msg" role="status"></p>
 <div class="panel"><table><thead><tr><th>Pull request</th><th>Checks</th><th>Reviews</th><th>Special review</th><th></th></tr></thead><tbody id="rows"><tr><td colspan="5">Loading…</td></tr></tbody></table></div>
@@ -88,23 +88,18 @@ function ask(p){$('ask-t').textContent='Review #'+p.number;
 $('merge').checked=false;merge();$('ask-d').textContent=p.title+' ('+p.sha.slice(0,7)+')';
 $('ask-yes').onclick=()=>{$('ask').close();const what={pr:p.number,sha:p.sha,model:$('model').value,effort:$('effort').value,merge:$('merge').checked};run(()=>review(what))};$('ask').showModal()}
 async function run(f){busy=true;draw();msg('Waiting for your passkey…');
-try{await f()}catch(e){msg(e.name==='NotAllowedError'?'The passkey request was cancelled or timed out.':e.name==='InvalidStateError'?'This device already has an approved passkey.':'It failed: '+e.message)}
+try{await f()}catch(e){msg(e.name==='NotAllowedError'?'The passkey request was cancelled or timed out.':'It failed: '+e.message)}
 busy=false;await load()}
 async function review(what){
 const request=b64u(new TextEncoder().encode(JSON.stringify(what)));
 const c=await post('/api/review-challenge',{request});if(!c.challenge)return msg(c.message);
-if(!c.ids.length)return msg('No passkey has been approved yet. Add one first.');
+if(!c.ids.length)return msg('No passkey has been approved yet.');
 const k=await navigator.credentials.get({publicKey:{challenge:unb64u(c.challenge),rpId:location.hostname,userVerification:'required',timeout:120000,allowCredentials:c.ids.map(id=>({type:'public-key',id:unb64u(id)}))}});
 msg('Checking…');
 const r=await post('/api/special-review',{request,id:b64u(k.rawId),signature:b64u(k.response.signature),client:b64u(k.response.clientDataJSON),auth:b64u(k.response.authenticatorData)});
 msg('#'+what.pr+': '+r.message)}
-async function addPasskey(){
-const c=await post('/api/passkey-challenge',{});if(!c.challenge)return msg(c.message);
-const k=await navigator.credentials.create({publicKey:{challenge:unb64u(c.challenge),rp:{id:location.hostname,name:'AetherClaude dashboard'},user:{id:crypto.getRandomValues(new Uint8Array(16)),name:'operator',displayName:'AetherClaude operator'},pubKeyCredParams:[{type:'public-key',alg:-7},{type:'public-key',alg:-257}],authenticatorSelection:{residentKey:'preferred',userVerification:'required'},excludeCredentials:c.ids.map(id=>({type:'public-key',id:unb64u(id)})),timeout:120000}});
-const r=await post('/api/passkey-register',{id:b64u(k.rawId),key:b64u(k.response.getPublicKey()),client:b64u(k.response.clientDataJSON),auth:b64u(k.response.getAuthenticatorData())});
-msg(r.code?'Passkey created. Approve it on the host within 15 minutes with this code: '+r.code:r.message)}
 for(const id of ['model','effort']){try{const v=localStorage.getItem('admin-'+id);if(v&&[...$(id).options].some(o=>o.value===v))$(id).value=v}catch{}$(id).onchange=()=>{try{localStorage.setItem('admin-'+id,$(id).value)}catch{}}}
-$('merge').onchange=merge;$('audit').ontoggle=()=>{if($('audit').open)audit()};$('out').onclick=async()=>{await post('/api/admin-logout',{});location.reload()};$('find').oninput=draw;$('refresh').onclick=()=>{msg('');load()};$('add').onclick=()=>run(addPasskey);$('ask-no').onclick=()=>$('ask').close();
-if(!window.PublicKeyCredential){$('add').disabled=true;msg('This browser does not support passkeys.')}
+$('merge').onchange=merge;$('audit').ontoggle=()=>{if($('audit').open)audit()};$('out').onclick=async()=>{await post('/api/admin-logout',{});location.reload()};$('find').oninput=draw;$('refresh').onclick=()=>{msg('');load()};$('ask-no').onclick=()=>$('ask').close();
+if(!window.PublicKeyCredential){msg('This browser does not support passkeys.')}
 load();setInterval(()=>{if(!busy&&!document.hidden&&!$('ask').open){load();if($('audit').open)audit()}},30000);
 </script></body></html>
