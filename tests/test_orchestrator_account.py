@@ -21,9 +21,9 @@ def binds(text):
 
 
 class Switch(unittest.TestCase):
-    def test_the_deploy_leaves_it_alone(self):
+    def test_the_deploy_never_switches_it_on(self):
         deploy = load('ac-deploy')
-        self.assertFalse([d for d in deploy.host_files(ROOT) if 'orchestrator-account' in str(d) or 'acorch' in d])
+        self.assertFalse([d for d in deploy.host_files(ROOT, '/nonexistent') if 'orchestrator-account' in str(d) or 'acorch' in d])
         for path in [*UNITS.glob('ac-*.*'), ROOT / 'config/host/aetherclaude.sysusers']:
             self.assertNotIn('acorch', path.read_text(), path)
         # A deploy after the switch must not change the owner back.
