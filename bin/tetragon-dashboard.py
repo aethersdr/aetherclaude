@@ -4553,28 +4553,109 @@ def admin_sign_out(cookies):
 
 
 ADMIN_QUERY = '''query($c:String){repository(owner:"aethersdr",name:"AetherSDR"){pullRequests(states:OPEN,first:50,after:$c,
-orderBy:{field:CREATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} nodes{number title url isDraft headRefOid updatedAt
-mergeable reviewDecision author{login} autoMergeRequest{enabledAt} commits(last:1){nodes{commit{statusCheckRollup{state}}}}
-latestOpinionatedReviews(first:50){nodes{state author{login}}} reviewThreads(first:100){nodes{isResolved}}}}}}'''
+orderBy:{field:CREATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} nodes{number title url isDraft headRefOid createdAt updatedAt
+body additions deletions changedFiles mergeable reviewDecision author{login avatarUrl(size:112)} autoMergeRequest{enabledAt}
+labels(first:20){nodes{name}} commits(last:1){totalCount nodes{commit{statusCheckRollup{state
+contexts(first:1){checkRunCountsByState{state count} statusContextCountsByState{state count}}}}}}
+latestOpinionatedReviews(first:50){nodes{state author{login} commit{oid}}} reviewThreads(first:100){nodes{isResolved}}
+reviews(last:20){nodes{state submittedAt url author{login} commit{oid}}}
+timelineItems(last:12,itemTypes:[PULL_REQUEST_COMMIT,PULL_REQUEST_REVIEW,ISSUE_COMMENT,HEAD_REF_FORCE_PUSHED_EVENT,
+READY_FOR_REVIEW_EVENT,CONVERT_TO_DRAFT_EVENT,REOPENED_EVENT]){nodes{__typename
+... on PullRequestCommit{commit{committedDate messageHeadline url author{name user{login}}}}
+... on PullRequestReview{state submittedAt url author{login}} ... on IssueComment{createdAt url author{login}}
+... on HeadRefForcePushedEvent{createdAt actor{login}} ... on ReadyForReviewEvent{createdAt actor{login}}
+... on ConvertToDraftEvent{createdAt actor{login}} ... on ReopenedEvent{createdAt actor{login}}}}}}}}'''
 _admin_cache = {'at': 0.0, 'prs': []}
 _admin_lock = threading.Lock()
+_admin_authors = {'at': 0.0, 'people': None, 'busy': False}
 REVIEW_RESULTS = '/var/lib/ac-review-post'
 
 
+def _login(x, field='author'):
+    return ((x or {}).get(field) or {}).get('login') or 'ghost'
+
+
+def pr_intent(body, limit=500):
+    """What the author says the PR is for: the start of its summary section, or of the text, without markup."""
+    text = re.sub(r'<!--.*?-->|^(```|~~~).*?^\1[^\n]*$', '', (body or '').replace('\r', ''), flags=re.S | re.M)
+    parts = re.split(r'^#{1,6}[ \t]+(.+)$', text, flags=re.M)   # text before, then heading and text in turn
+    sections = [(h.strip(' *:#').lower(), t) for h, t in zip(parts[1::2], parts[2::2])]
+    named = [t for h, t in sections if h in ('summary', 'intent', 'problem', 'root cause', 'summary of changes')]
+    for section in named + [parts[0]] + [t for _, t in sections]:
+        out = ''
+        for block in re.split(r'\n\s*\n', section):
+            if re.match(r'\s*(>|\||!\[|---)', block):   # quotes, tables, pictures, rules
+                continue
+            block = re.sub(r'!\[[^\]]*\]\([^)]*\)|</?(?:a|b|br|details|div|em|i|img|kbd|p|strong|sub|summary|sup)\b[^>]*>', '', block)
+            block = re.sub(r'\[([^\]]*)\]\([^)]*\)', r'\1', block)
+            block = re.sub(r'^\s*(?:[-*+]|\d+\.)\s+', '• ', block, flags=re.M)
+            out = f"{out} {' '.join(re.sub(r'[*]{2,}|`', '', block).split())}".strip()
+            if len(out) >= limit * 0.6:
+                break
+        if out:
+            return out if len(out) <= limit else out[:limit].rsplit(' ', 1)[0] + '…'
+    return ''
+
+
+def pr_stage(p):
+    """Where a PR stands. "ready" is the part of the PRs needing review that has nothing in the way of an approval."""
+    if p['objections']:
+        return 'changes'
+    if p['draft']:
+        return 'draft'
+    if p['decision'] == 'APPROVED':
+        return 'approved'
+    return 'ready' if p['checks'] == 'SUCCESS' and not p['conflicts'] and not p['threads'] else 'review'
+
+
+def _pr_activity(e):
+    kind = e['__typename']
+    if kind == 'PullRequestCommit':
+        c = e['commit']
+        who = c.get('author') or {}
+        return {'at': c['committedDate'], 'kind': 'commit', 'by': (who.get('user') or {}).get('login') or who.get('name') or 'ghost',
+                'text': c['messageHeadline'], 'url': c['url']}
+    if kind == 'PullRequestReview':
+        return {'at': e['submittedAt'], 'kind': e['state'], 'by': _login(e), 'url': e['url']}
+    if kind == 'IssueComment':
+        return {'at': e['createdAt'], 'kind': 'comment', 'by': _login(e), 'url': e['url']}
+    return {'at': e['createdAt'], 'kind': kind, 'by': _login(e, 'actor')}
+
+
 def _admin_pr(n):
-    def login(x):
-        return ((x or {}).get('author') or {}).get('login') or 'ghost'
     commit = (n['commits']['nodes'] or [{}])[-1].get('commit') or {}
-    author = login(n)
-    return {
+    rollup = commit.get('statusCheckRollup') or {}
+    counts = {'passed': 0, 'failed': 0, 'running': 0}
+    for group in (rollup.get('contexts') or {}).values():
+        for c in group:
+            kind = ('passed' if c['state'] == 'SUCCESS' else None if c['state'] in ('SKIPPED', 'NEUTRAL', 'STALE') else
+                    'failed' if c['state'] in ('FAILURE', 'ERROR', 'TIMED_OUT', 'CANCELLED', 'STARTUP_FAILURE', 'ACTION_REQUIRED')
+                    else 'running')
+            if kind:
+                counts[kind] += c['count']
+    author = _login(n)
+    # The author's own answers in review threads count as reviews on GitHub.
+    seen = [r for r in n['reviews']['nodes'] if _login(r) != author and r['state'] != 'PENDING']
+    last = seen[-1] if seen else None
+    against = [r for r in n['latestOpinionatedReviews']['nodes'] if r['state'] == 'CHANGES_REQUESTED']
+    p = {
         'number': n['number'], 'title': n['title'], 'url': n['url'], 'author': author, 'draft': n['isDraft'],
+        'avatar': (n.get('author') or {}).get('avatarUrl'), 'created': n['createdAt'], 'intent': pr_intent(n['body']),
+        'size': [n['additions'], n['deletions'], n['changedFiles'], n['commits']['totalCount']],
+        'labels': [x['name'] for x in n['labels']['nodes']],
         'sha': n['headRefOid'], 'updated': n['updatedAt'], 'conflicts': n['mergeable'] == 'CONFLICTING',
-        'checks': (commit.get('statusCheckRollup') or {}).get('state') or 'NONE',
+        'checks': rollup.get('state') or 'NONE', 'check_counts': counts,
         'decision': n['reviewDecision'], 'auto_merge': bool(n['autoMergeRequest']),
-        'objections': [login(r) for r in n['latestOpinionatedReviews']['nodes'] if r['state'] == 'CHANGES_REQUESTED'],
+        'objections': [_login(r) for r in against],
+        'objection_shas': {_login(r): (r['commit'] or {}).get('oid') for r in against},
+        'last_review': last and {'sha': (last['commit'] or {}).get('oid'), 'by': _login(last), 'state': last['state'],
+                                 'at': last['submittedAt'], 'url': last['url']},
+        'activity': sorted((_pr_activity(e) for e in n['timelineItems']['nodes'] if e.get('__typename')),
+                           key=lambda e: e['at'] or '', reverse=True),
         'threads': sum(not t['isResolved'] for t in n['reviewThreads']['nodes']),
         'blocked': 'Draft' if n['isDraft'] else "AetherClaude's own PR" if author in ('AetherClaude', 'aethersdr-agent') else None,
     }
+    return {**p, 'stage': pr_stage(p)}
 
 
 def _admin_fetch_prs():
@@ -4612,7 +4693,7 @@ def special_review_state(number, now=None):
     asked = _asked_review(number)
     if not asked:
         return None
-    out = {k: asked.get(k) for k in ('sha', 'model', 'effort', 'merge', 'dismiss', 'at', 'trace_id')}
+    out = {k: asked.get(k) for k in ('id', 'sha', 'model', 'effort', 'merge', 'dismiss', 'at', 'trace_id')}
     result, failed = _json_file(f'{REVIEW_RESULTS}/{number}.json'), _json_file(base + '.failed.json')
     if result.get('id') == asked['id']:
         return {**out, 'state': result['state'], 'message': result['message'], 'url': result.get('url')}
@@ -4628,12 +4709,60 @@ def special_review_state(number, now=None):
     return {**out, 'state': 'failed', 'message': 'The run ended without a result.'}
 
 
+def _load_authors():
+    try:
+        d = leaderboard_data()
+        rows = {r['login']: r for r in d['all_time']}
+        keep = ('name', 'callsign', 'first_at', 'counts', 'areas')
+        people = {login: {**{k: bio.get(k) for k in keep}, 'core': rows[login]['core'], 'role': rows[login]['role'],
+                          'points': rows[login]['total'], 'events': rows[login]['events'][:10]}
+                  for login, bio in d['bios'].items() if login in rows}
+        _admin_authors.update(people=people)
+    except Exception as e:
+        _log_exc('admin.authors', e)
+        _admin_authors.update(people=_admin_authors['people'] or {})
+    finally:
+        _admin_authors.update(at=time.time(), busy=False)
+
+
+def admin_authors(logins):
+    """Standings data of these authors, or None before it has loaded. Scoring takes seconds, so it
+    runs beside the list, which never waits for it or fails with it."""
+    with _admin_lock:
+        if time.time() - _admin_authors['at'] > 600 and not _admin_authors['busy']:
+            _admin_authors['busy'] = True
+            threading.Thread(target=_load_authors, daemon=True).start()
+    people = _admin_authors['people']
+    return None if people is None else {a: people[a] for a in logins if a in people}
+
+
+def past_special_reviews():
+    """Results of all special reviews by PR, newest first."""
+    found = {}
+    try:
+        with open(AUDIT_LOGS['review-post']) as f:
+            for line in f:
+                try:
+                    d = json.loads(line)
+                    if d['action'] == 'result':
+                        found.setdefault(d['pr'], []).insert(0, {k: d.get(k) for k in ('id', 'at', 'sha', 'state', 'url')})
+                except (ValueError, KeyError, TypeError):
+                    pass
+    except OSError:
+        pass
+    return found
+
+
 def admin_prs():
     with _admin_lock:
         if time.time() - _admin_cache['at'] > 30:
             _admin_cache.update(prs=_admin_fetch_prs(), at=time.time())
         prs = _admin_cache['prs']
-    return {'prs': [{**p, 'review': special_review_state(p['number'])} for p in prs]}
+    past, out = past_special_reviews(), []
+    for p in prs:
+        now = special_review_state(p['number'])
+        out.append({**p, 'review': now, 'past_reviews': [r for r in past.get(p['number'], []) if not now or r['id'] != now['id']][:5]})
+    return {'prs': out, 'authors': admin_authors({p['author'] for p in prs})}
 
 
 # Written by the dispatcher (root) and the posting service (acreview). This

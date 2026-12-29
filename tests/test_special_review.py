@@ -434,16 +434,86 @@ class Console(unittest.TestCase):
             call('POST', '/api/admin-logout', cookie)
             self.assertEqual(call('GET', '/api/admin/prs', cookie)[0], 401)
 
+    def test_outside_text_is_only_set_as_text(self):
+        page = (ROOT / 'bin/admin.html').read_text()
+        self.assertIsNone(re.search(r'innerHTML|outerHTML|insertAdjacentHTML|document\.write', page))
+
+    def test_stage_of_a_pr(self):
+        clean = {'objections': [], 'draft': False, 'decision': 'REVIEW_REQUIRED', 'checks': 'SUCCESS', 'conflicts': False, 'threads': 0}
+        for change, want in (({}, 'ready'), ({'checks': 'PENDING'}, 'review'), ({'checks': 'NONE'}, 'review'),
+                             ({'conflicts': True}, 'review'), ({'threads': 1}, 'review'), ({'draft': True}, 'draft'),
+                             ({'decision': 'APPROVED'}, 'approved'), ({'objections': ['x'], 'draft': True}, 'changes'),
+                             ({'objections': ['x'], 'decision': 'APPROVED'}, 'changes')):
+            self.assertEqual(self.dash.pr_stage({**clean, **change}), want, change)
+
+    def test_intent_comes_from_the_description(self):
+        intent = self.dash.pr_intent
+        self.assertEqual(intent('Closes #1\r\n\r\n## Root Cause\r\n\r\nA `trx:<n>;` [read](https://x/) was **late**.\n\n## Test\n\nx'),
+                         'A trx:<n>; read was late.')
+        self.assertEqual(intent('> quoted\n\n<!-- template -->\nFirst words.\n\n```\ncode\n```\n'), 'First words.')
+        self.assertEqual(intent('## Tests\n\nOnly this.'), 'Only this.')
+        self.assertEqual((intent(None), intent('')), ('', ''))
+        self.assertLessEqual(len(intent('word ' * 500)), 501)
+
+    def test_what_the_console_gets_for_a_pr(self):
+        def review(login, state, oid, at='2026-01-01T00:00:00Z'):
+            return {'state': state, 'submittedAt': at, 'url': 'u', 'author': login and {'login': login}, 'commit': oid and {'oid': oid}}
+        node = {'number': 7, 'title': 't', 'url': 'u', 'isDraft': False, 'headRefOid': SHA, 'createdAt': 'c', 'updatedAt': 'u',
+                'body': None, 'additions': 1, 'deletions': 2, 'changedFiles': 3, 'mergeable': 'UNKNOWN', 'reviewDecision': None,
+                'author': None, 'autoMergeRequest': None, 'labels': {'nodes': []},
+                'commits': {'totalCount': 4, 'nodes': [{'commit': {'statusCheckRollup': {'state': 'FAILURE', 'contexts': {
+                    'checkRunCountsByState': [{'state': 'SUCCESS', 'count': 5}, {'state': 'TIMED_OUT', 'count': 1},
+                                              {'state': 'SKIPPED', 'count': 9}, {'state': 'QUEUED', 'count': 2}],
+                    'statusContextCountsByState': [{'state': 'SUCCESS', 'count': 1}]}}}}]},
+                'latestOpinionatedReviews': {'nodes': [review('a', 'CHANGES_REQUESTED', None), review('b', 'APPROVED', SHA)]},
+                'reviewThreads': {'nodes': [{'isResolved': False}]},
+                'reviews': {'nodes': [review('a', 'CHANGES_REQUESTED', 'old'), review(None, 'COMMENTED', SHA)]},
+                'timelineItems': {'nodes': [
+                    {'__typename': 'PullRequestCommit', 'commit': {'committedDate': '2026-01-01', 'messageHeadline': 'm', 'url': 'u',
+                                                                   'author': {'name': 'N', 'user': None}}},
+                    {'__typename': 'ReopenedEvent', 'createdAt': '2026-01-02', 'actor': {'login': 'a'}}]}}
+        p = self.dash._admin_pr(node)
+        self.assertEqual((p['author'], p['stage'], p['threads'], p['size']), ('ghost', 'changes', 1, [1, 2, 3, 4]))
+        self.assertEqual(p['check_counts'], {'passed': 6, 'failed': 1, 'running': 2})
+        self.assertEqual((p['objections'], p['objection_shas']), (['a'], {'a': None}))
+        self.assertEqual((p['last_review']['by'], p['last_review']['sha']), ('a', 'old'))   # not the author's own replies
+        self.assertEqual([(e['kind'], e['by']) for e in p['activity']], [('ReopenedEvent', 'a'), ('commit', 'N')])
+        node['commits']['nodes'][0]['commit']['statusCheckRollup'] = None
+        self.assertEqual(self.dash._admin_pr(node)['checks'], 'NONE')
+
+    def test_the_list_does_not_depend_on_the_standings(self):
+        dash = self.dash
+        prs = [{'number': 7, 'author': 'a'}, {'number': 8, 'author': 'b'}]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(dash, '_admin_fetch_prs', lambda: prs), \
+             mock.patch.object(dash, 'AC_STATE', tmp), mock.patch.object(dash, '_log_exc') as logged, \
+             mock.patch.dict(dash._admin_cache, at=0.0), mock.patch.dict(dash._admin_authors, at=0.0, people=None, busy=True), \
+             mock.patch.object(dash, 'AUDIT_LOGS', {'review-post': tmp + '/audit'}):
+            Path(tmp, 'audit').write_text('broken\n' + ''.join(json.dumps(
+                {'at': at, 'action': action, 'id': f'g{at}', 'pr': 7, 'sha': SHA, 'state': 'approved'}) + '\n'
+                for at, action in ((1, 'result'), (2, 'verdict'), (3, 'result'))))
+            reply = dash.admin_prs()
+            self.assertIsNone(reply['authors'])   # still loading
+            self.assertEqual([[r['id'] for r in p['past_reviews']] for p in reply['prs']], [['g3', 'g1'], []])
+            with mock.patch.object(dash, 'leaderboard_data', side_effect=OSError):
+                dash._load_authors()
+            self.assertEqual((dash.admin_prs()['authors'], logged.call_count), ({}, 1))
+            data = {'bios': {'a': {'name': 'A', 'counts': {}}, 'gone': {}},
+                    'all_time': [{'login': 'a', 'core': True, 'role': 'contributor', 'total': 5, 'events': list(range(30))}]}
+            with mock.patch.object(dash, 'leaderboard_data', lambda: data):
+                dash._load_authors()
+            people = dash.admin_prs()['authors']
+            self.assertEqual((list(people), people['a']['points'], len(people['a']['events'])), (['a'], 5, 10))
+
     def test_the_page_offers_what_the_dispatcher_accepts(self):
         page, source = (ROOT / 'bin/admin.html').read_text(), (ROOT / 'bin/dispatch.py').read_text()
-        dialog = page[page.index('<dialog'):page.index('</dialog>')]
-        self.assertIn('<input id="merge" type="checkbox">', dialog)
-        self.assertIn('<input id="dismiss" type="checkbox">', dialog)
+        controls = page[page.index('<div id="ctl">'):page.index('<script>')]
+        self.assertIn('<input id="merge" type="checkbox">', controls)
+        self.assertIn('<input id="dismiss" type="checkbox">', controls)
         self.assertIn("$('merge').checked=$('dismiss').checked=false;", page)
         for state in set(re.findall(r"return '(\w+)', f?'", (ROOT / 'bin/post_review.py').read_text())) | {'commented'}:
             self.assertIn(state + ':[', page)
         for name in ('model', 'effort'):
-            self.assertIn(f'<select id="{name}">', dialog)
+            self.assertIn(f'<select id="{name}">', controls)
             options = re.findall(r'value="([^"]+)"', re.search(f'<select id="{name}">(.*?)</select>', page)[1])
             listed = re.search(rf'REVIEW_{name.upper()}S = \((.*?)\)', source)[1]
             self.assertEqual(sorted(options), sorted(re.findall(r"'([^']+)'", listed)))
