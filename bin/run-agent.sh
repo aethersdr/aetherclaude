@@ -1707,6 +1707,53 @@ special_review_result() {  # special_review_result PR ID
     esac
 }
 
+# Fix the nits of a review that ends in an approval, and add the fixes to its
+# verdict. The posting service commits them; without them it approves as it is.
+fix_nits() {  # fix_nits NUMBER REQUEST VERDICT
+    local number="$1" verdict="$3" worktree="$AC_WORKTREES/review-$1" nits why
+    nits=$("$TOOL_PYTHON" "$AC_BIN/post_review.py" nits "$2" "$verdict") || return 0
+    log "PR #${number}: fixing the nits of the review"
+    if why=$(fix_nits_in "$number" "$verdict" "$worktree" "$nits"); then
+        record_action "$number" "fix_nits" "fixed" "success" ""
+    else
+        log "PR #${number}: the nits were not fixed: ${why:-the fix run failed.}"
+        record_action "$number" "fix_nits" "failed" "failure" "${why:-the fix run failed.}"
+        "$TOOL_PYTHON" "$AC_BIN/post_review.py" no-fix "$verdict" "${why:-the fix run failed.}" || true
+    fi
+    git -C "$WORKSPACE" worktree remove "$worktree" --force 2>/dev/null || true
+}
+
+# Prints why it failed. Runs in a subshell, so its folder and settings end with it.
+fix_nits_in() {  # fix_nits_in NUMBER VERDICT WORKTREE NITS
+    local number="$1" verdict="$2" worktree="$3" prompt fix_log rc=0 _t
+    fix_log="$(mktemp -d)/fix-nits-${number}-$(date +%Y%m%d-%H%M%S).log"
+    local REVIEW_DENY="Bash(git push *),Bash(git commit *),Bash(git checkout *)"
+    for _t in create_pr_review comment_on_issue comment_on_discussion create_pull_request add_labels; do
+        REVIEW_DENY+=",mcp__aetherclaude-github__$_t"
+    done
+    checkout_pr "$number" "$worktree" >/dev/null && [ "$(git -C "$worktree" rev-parse HEAD)" = "$SPECIAL_SHA" ] \
+        || { echo "the PR's head could not be checked out."; return 1; }
+    prompt=$(render_skill "$(load_skill fix-nits)" "PR_NUMBER" "$number" "NITS" "$(sanitize_input "$4")")
+    cd "$worktree" || return 1
+    run_claude "$prompt" "$fix_log" >/dev/null || rc=$?
+    cp "$fix_log" "$LOGDIR/" || true
+    [ "$rc" -eq 0 ] || { echo "Claude did not finish the fixes."; return 1; }
+    # Staged on top of the head that was reviewed, whether Claude committed or not.
+    git add -A && git reset -q --soft "$SPECIAL_SHA" || { echo "the fixes could not be read."; return 1; }
+    "$TOOL_PYTHON" "$AC_BIN/post_review.py" add-fix "$verdict" "$worktree" "$fix_log" "$SPECIAL_SHA" "$fix_log.verdict" 2>>"$LOGDIR/orchestrator.log" || return 1
+    ! git diff --cached --quiet || { install -m 644 "$fix_log.verdict" "$verdict"; return; }
+    DIFF_BASE="$SPECIAL_SHA" "$AC_BIN/validate-diff.sh" "$worktree" >/dev/null 2>&1 \
+        || { echo "they did not pass the checks on changes."; return 1; }
+    git -c user.name="$BOT_GIT_NAME" -c user.email="$BOT_GIT_EMAIL" commit -q --no-verify -m "Fix review nits" >/dev/null \
+        || { echo "the fixes could not be built."; return 1; }
+    "$TOOL_PYTHON" "$AC_BIN/build_check.py" fix "$number" "$worktree" >> "$LOGDIR/${fix_log##*/}" 2>>"$LOGDIR/orchestrator.log" || rc=$?
+    case "$rc" in
+        0) install -m 644 "$fix_log.verdict" "$verdict" ;;   # only now are the fixes part of it
+        1) echo "the debug build or its tests failed with them."; return 1 ;;
+        *) echo "there was no debug build result for them."; return 1 ;;
+    esac
+}
+
 special_review() {
     local token="$1" number="${LOCK_KEY#review-}" dir="$AC_STATE/reviews" request pr
     local SPECIAL_REVIEW=1 SPECIAL_SHA SPECIAL_ITEMS SPECIAL_LOG="" REVIEW_MODEL REVIEW_EFFORT PR_BUILD_REPORT
@@ -1732,6 +1779,7 @@ special_review() {
     cp "$SPECIAL_LOG" "$LOGDIR/" || true
     SPECIAL_FAILURE=$("$TOOL_PYTHON" "$AC_BIN/post_review.py" submit "$request" "$SPECIAL_LOG" "$dir/${number}.items.json" \
         "$dir/${number}.verdict.json" "$LAST_CLAUDE_SESSION_ID" 2>>"$LOGDIR/orchestrator.log") || return 1
+    otel_step "fix nits" fix_nits "$number" "$request" "$dir/${number}.verdict.json"
     "$TOOL_PYTHON" -c 'import sys; sys.path.insert(0, sys.argv[1]); from ac_request import request_job; request_job(sys.argv[2])' \
         "$AC_BIN" "post-review-${number}" 2>>"$LOGDIR/orchestrator.log" \
         || { SPECIAL_FAILURE="The posting service did not start."; return 1; }
@@ -3320,7 +3368,7 @@ case "$TRIGGER_EVENT" in
         : # release-notes is a separate script — no skill/tool scan
         ;;
     special_review)
-        EVENT_SKILLS="review-pr,special-review"
+        EVENT_SKILLS="review-pr,special-review,fix-nits"
         EVENT_TOOLS="read_issue,list_issue_comments,list_pr_files,get_pr_diff,get_check_runs,get_ci_run_log"
         ;;
     "")

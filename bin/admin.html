@@ -86,6 +86,7 @@ summary{cursor:pointer;color:var(--accent-bright)}details p{margin:8px 0}#log td
 <label class="sel">Effort<select id="effort"><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="xhigh">Extra high</option><option value="max">Max</option></select></label>
 </div>
 <div><label class="check"><input id="dismiss" type="checkbox"> Dismiss blocking reviews that are resolved</label><p id="dismiss-d" class="why"></p></div>
+<div><label class="check"><input id="fix" type="checkbox"> Fix nits before approving</label><p id="fix-d" class="why"></p></div>
 <div><label class="check"><input id="merge" type="checkbox"> Arm auto-merge after an approval</label><p id="merge-d" class="why"></p></div>
 <div class="act"><button id="start" class="go">Start special review</button><span id="start-d" class="m"></span></div>
 </div></div>
@@ -163,15 +164,17 @@ function special(p){
 const r=p.review,box=el('div','',el('div','ph2','Special review'));
 if(r){const s=STATES[r.state]||['m',r.state],go=el('span');if(r.url)go.append(link(r.url,'Open review'),' ');if(r.trace_id)go.append(walk(r.trace_id));
 box.append(el('p','',el('span','st '+s[0],s[1])),r.state==='running'?'':el('p','',r.message||''),
-facts([['Head',sha(p,r.sha),r.sha===p.sha?el('span','good',' · current'):el('span','warn',' · new commits since')],['Started',ago(r.at)],['Run with',pick('model',r.model)+', '+pick('effort',r.effort).toLowerCase()+' effort'],['Allowed',[r.dismiss&&'dismiss blocking reviews',r.merge&&'auto-merge'].filter(Boolean).join(', ')||'neither option'],...(go.firstChild?[['Details',go]]:[])]))}
+facts([['Head',sha(p,r.sha),...(r.head&&r.head!==r.sha?[' · approved with fixes at ',sha(p,r.head)]:[]),(r.head||r.sha)===p.sha?el('span','good',' · current'):el('span','warn',' · new commits since')],['Started',ago(r.at)],['Run with',pick('model',r.model)+', '+pick('effort',r.effort).toLowerCase()+' effort'],['Allowed',[r.dismiss&&'dismiss blocking reviews',r.fix&&'fix nits',r.merge&&'auto-merge'].filter(Boolean).join(', ')||'no option'],...(go.firstChild?[['Details',go]]:[])]))}
 else box.append(el('p','m','None yet.'));
-if(p.past_reviews.length){const log=el('div','log');for(const x of p.past_reviews){const s=STATES[x.state]||['m',x.state];log.append(ago(x.at),el('span','',el('span',s[0],s[1]),' at ',sha(p,x.sha),' ',x.url?link(x.url,'Open review'):''))}
+if(p.past_reviews.length){const log=el('div','log');for(const x of p.past_reviews){const s=STATES[x.state]||['m',x.state];log.append(ago(x.at),el('span','',el('span',s[0],s[1]),' at ',sha(p,x.head||x.sha),' ',x.url?link(x.url,'Open review'):''))}
 box.append(el('div','ph2 sect','Earlier special reviews'),log)}
 return el('div','card special',box,ctl)}
 function hints(p){
 $('merge-d').textContent=$('merge').checked?'The PR merges once GitHub has nothing left to wait for, which can be right away.':'Someone merges the PR later, unless auto-merge is already armed on it.';
 const who=p.objections.filter(o=>o!=='AetherClaude').join(', ');
 $('dismiss-d').textContent=who?($('dismiss').checked?'Overrules the change request of '+who+' if AetherClaude finds it resolved.':'The change request of '+who+' stands, so a clean review is only posted as a comment.'):'Nobody else has requested changes now. If someone does, leaving this off keeps their request.';
+$('fix').disabled=!p.can_push;if(!p.can_push)$('fix').checked=false;
+$('fix-d').textContent=!p.can_push?'Not possible: the author does not allow edits by maintainers.':$('fix').checked?'If AetherClaude would approve, it first builds and tests small fixes and commits them to '+p.branch+'. That withdraws earlier approvals and restarts the checks.':'Nits are only mentioned in the review.';
 const why=p.blocked==='Draft'?'Drafts can’t be reviewed.':p.blocked?p.blocked+' can’t be reviewed.':p.review&&p.review.state==='running'?'A review is in progress.':!window.PublicKeyCredential?'This browser does not support passkeys.':'';
 $('start').disabled=busy||!!why;$('start').textContent=p.review?'Start another special review':'Start special review';$('start').setAttribute('aria-label',$('start').textContent+' of PR '+p.number);
 $('start-d').replaceChildren(...(why?[why]:['Covers head ',el('span','mono t',short(p.sha)),' only. Asks for your passkey.']))}
@@ -181,8 +184,8 @@ for(const [id,,test,sub] of HEROES){const l=prs.filter(test),b=$('hero-'+id);b.c
 const h=HEROES.find(h=>h[0]===filter),list=prs.filter(p=>h[2](p)&&(!q||(p.number+' '+p.title+' '+p.author).toLowerCase().includes(q)));
 $('shown').textContent=h[1]+' · '+list.length;
 const p=prs.find(p=>p.number===openPr),scroll=[...document.querySelectorAll('.ev .log')].map(e=>e.scrollTop),same=p&&openSha===p.sha;
-// The two choices never carry over to another PR or to new commits.
-if(p&&!same){$('merge').checked=$('dismiss').checked=false;if(openSha)msg('#'+p.number+' has new commits. The options were reset.')}
+// The choices never carry over to another PR or to new commits.
+if(p&&!same){$('merge').checked=$('dismiss').checked=$('fix').checked=false;if(openSha)msg('#'+p.number+' has new commits. The options were reset.')}
 openSha=p?p.sha:null;
 $('spare').append(ctl);   // stays in the page while its row is closed or filtered out
 const out=[];for(const x of list){out.push(row(x));if(x===p){const td=el('td','',el('div','exp',author(p),about(p),special(p)));td.colSpan=4;out.push(el('tr','ev',td))}}
@@ -207,11 +210,11 @@ if(!c.ids.length)return msg('No passkey has been approved yet.');
 const k=await navigator.credentials.get({publicKey:{challenge:unb64u(c.challenge),rpId:location.hostname,userVerification:'required',timeout:120000,allowCredentials:c.ids.map(id=>({type:'public-key',id:unb64u(id)}))}});
 msg('Checking…');
 const r=await post('/api/special-review',{request,id:b64u(k.rawId),signature:b64u(k.response.signature),client:b64u(k.response.clientDataJSON),auth:b64u(k.response.authenticatorData)});
-if(r.status===202)$('merge').checked=$('dismiss').checked=false;
+if(r.status===202)$('merge').checked=$('dismiss').checked=$('fix').checked=false;
 msg('#'+what.pr+': '+r.message)}
 $('start').onclick=()=>{const p=prs.find(p=>p.number===openPr);if(!p||busy)return;
-const what={pr:p.number,sha:p.sha,model:$('model').value,effort:$('effort').value,merge:$('merge').checked,dismiss:$('dismiss').checked};run(()=>review(what))};
-$('merge').onchange=$('dismiss').onchange=()=>{const p=prs.find(p=>p.number===openPr);if(p)hints(p)};
+const what={pr:p.number,sha:p.sha,model:$('model').value,effort:$('effort').value,merge:$('merge').checked,dismiss:$('dismiss').checked,fix:$('fix').checked};run(()=>review(what))};
+$('merge').onchange=$('dismiss').onchange=$('fix').onchange=()=>{const p=prs.find(p=>p.number===openPr);if(p)hints(p)};
 for(const id of ['model','effort']){try{const v=localStorage.getItem('admin-'+id);if(v&&[...$(id).options].some(o=>o.value===v))$(id).value=v}catch{}$(id).onchange=()=>{try{localStorage.setItem('admin-'+id,$(id).value)}catch{}}}
 $('audit').ontoggle=()=>{if($('audit').open)audit()};$('out').onclick=async()=>{await post('/api/admin-logout',{});location.reload()};$('find').oninput=draw;$('refresh').onclick=()=>{msg('');load()};
 if(!window.PublicKeyCredential)msg('This browser does not support passkeys.');

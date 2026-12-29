@@ -4,6 +4,7 @@ post_review.py runs against a stand-in for GitHub's GraphQL API; the console's
 state and the run's prompt are checked beside it.
 """
 import importlib.util
+import base64
 import json
 from pathlib import Path
 import re
@@ -27,7 +28,8 @@ def load(name):
 
 pr_review = load('post_review')
 SHA = 'a' * 40
-GRANT = {'id': 'g1', 'pr': 7, 'sha': SHA, 'model': 'claude-opus-5-6', 'effort': 'high', 'merge': True, 'dismiss': True, 'at': 1000}
+NEW = 'c' * 40
+GRANT = {'id': 'g1', 'pr': 7, 'sha': SHA, 'model': 'claude-opus-5-6', 'effort': 'high', 'merge': True, 'dismiss': True, 'fix': False, 'at': 1000}
 
 
 def message(decision='approve', blockers=(), items=()):
@@ -40,7 +42,7 @@ def message(decision='approve', blockers=(), items=()):
 class GitHub:
     """One PR with NF0T's change request (sent twice), an approval that replaced ten9876's, and an open thread."""
     def __init__(self, **pr):
-        self.calls, self.fail, self.viewer = [], {}, 'AetherClaude'
+        self.calls, self.fail, self.viewer, self.source = [], {}, 'AetherClaude', {}
         self.reviews = {'R_a': 'NF0T', 'R_b': 'NF0T', 'R_old': 'ten9876'}
         self.threads = {'T_1': False, 'T_done': True}
         self.latest = {'NF0T': 'CHANGES_REQUESTED', 'ten9876': 'APPROVED'}
@@ -49,6 +51,10 @@ class GitHub:
 
     def __call__(self, query, **v):
         page = {'hasNextPage': False}
+        if query == pr_review.FIX_QUERY:
+            return {'repository': {'pullRequest': {'isCrossRepository': True, 'maintainerCanModify': True, 'headRefName': 'topic',
+                    'headRepository': {'nameWithOwner': 'jensenpat/AetherSDR'},
+                    'files': {'pageInfo': page, 'nodes': [{'path': 'src/a.cpp'}]}, **self.source}}}
         if query.startswith('query'):
             return {'viewer': {'login': self.viewer}, 'repository': {'pullRequest': {
                 **self.pr,
@@ -65,6 +71,9 @@ class GitHub:
         self.calls.append((name, v))
         if name in self.fail:
             raise RuntimeError(self.fail[name])
+        if name == 'createCommitOnBranch':
+            self.pr['headRefOid'] = NEW
+            return {name: {'commit': {'oid': NEW}}}
         if name == 'dismissPullRequestReview':
             who = self.reviews.pop(v['i'])
             if who not in self.reviews.values():
@@ -89,7 +98,79 @@ class Posting(unittest.TestCase):
 
         def claim():
             self.claims += 1
-        return pr_review.post(gh, grant, verdict, now, claim)
+        self.forks, self.pauses = [], []
+        *shown, self.head = pr_review.post(gh, grant, verdict, now, claim, lambda fork: self.forks.append(fork) or gh, self.pauses.append)
+        return shown
+
+    FIX = {'files': [{'path': 'src/a.cpp', 'content': base64.b64encode(b'int x;').decode()}],
+           'nits': [{'nit': 'src/a.cpp:1 typo.', 'fixed': True, 'note': 'Corrected.'}, {'nit': 'Name.', 'fixed': False, 'note': 'Taste.'}]}
+
+    def test_nits_are_fixed_before_the_approval(self):
+        gh = GitHub()
+        state, text, _ = self.post(gh, self.verdict(gh, fix=self.FIX), grant={**GRANT, 'fix': True})
+        self.assertEqual((state, text, self.head), ('approved', 'Approved and auto-merge armed. Nits fixed in cccccccccc.', NEW))
+        self.assertEqual(gh.names()[:2] + gh.names()[-1:], ['createCommitOnBranch', 'addPullRequestReview', 'enablePullRequestAutoMerge'])
+        made, review = gh.calls[0][1]['input'], gh.calls[1][1]
+        self.assertEqual((made['expectedHeadOid'], made['branch'], self.forks),
+                         (SHA, {'repositoryNameWithOwner': 'jensenpat/AetherSDR', 'branchName': 'topic'}, [True]))
+        self.assertIn('- src/a.cpp:1 typo.', made['message']['body'])
+        self.assertNotIn('Name.', made['message']['body'])
+        self.assertEqual((review['c'], review['e'], gh.calls[-1][1]['h']), (NEW, 'APPROVE', NEW))
+        for words in ('- Fixed: src/a.cpp:1 typo. Corrected.', '- Left: Name. Taste.', NEW):
+            self.assertIn(words, review['b'])
+
+    def test_no_fix_is_pushed_unless_chosen_and_approved(self):
+        other = {**GRANT, 'fix': True, 'dismiss': False}
+        for grant, change, state in ((GRANT, {}, 'approved'), ({**GRANT, 'fix': True}, {'blockers': ['x']}, 'changes_requested'),
+                                     (other, {}, 'commented')):
+            gh = GitHub()
+            self.assertEqual(self.post(gh, self.verdict(gh, fix=self.FIX, **change), grant=grant)[0], state)
+            self.assertEqual((gh.names()[0], gh.calls[0][1]['c'], self.head), ('addPullRequestReview', SHA, SHA))
+
+    def test_the_approved_commit_stands_when_the_fix_cannot_be_pushed(self):
+        def fix(path='src/a.cpp', text=b'x'):
+            return {**self.FIX, 'files': [{'path': path, 'content': base64.b64encode(text).decode()}]}
+        page = {'pageInfo': {'hasNextPage': True}, 'nodes': [{'path': 'src/a.cpp'}]}
+        cases = [({'failed': 'the build failed.'}, {}, {}), (fix('src/b.cpp'), {}, {}), (fix(text=b'ghp_' + b'a' * 36), {}, {}),
+                 (fix(text=b'x' * (pr_review.MAX_FIX_BYTES + 1)), {}, {}), (self.FIX, {'maintainerCanModify': False}, {}),
+                 (self.FIX, {'headRepository': None}, {}), (self.FIX, {'files': page}, {}), (self.FIX, {}, {'createCommitOnBranch': 'no'})]
+        for change, source, fail in cases:
+            with self.subTest(change=str(change)[:80], source=source, fail=fail):
+                gh = GitHub()
+                gh.source, gh.fail = source, fail
+                state, text, _ = self.post(gh, self.verdict(gh, fix=change), grant={**GRANT, 'fix': True})
+                self.assertEqual((state, self.head), ('approved', SHA))
+                self.assertIn('The nits were not fixed: ', text)
+                review = next(v for n, v in gh.calls if n == 'addPullRequestReview')
+                self.assertEqual((review['c'], gh.calls[-1][1]['h']), (SHA, SHA))
+                self.assertNotIn('- Fixed', review['b'])
+        for path in ('src/../x', 'src/.x', '.github/workflows/a.yml', 'src/a\nb', 'CMakeLists.txt', '/src/a'):
+            self.assertIsNone(pr_review.FIX_PATH.fullmatch(path), path)
+
+    def test_only_the_own_commit_is_approved(self):
+        # The request seemed to fail, but the branch moved; or someone else pushed right after.
+        for error, head in (('timed out', NEW), (None, 'd' * 40)):
+            gh = GitHub()
+            verdict = self.verdict(gh, fix=self.FIX)
+            real = gh.__call__
+
+            def call(query, **v):
+                if 'createCommitOnBranch' not in query:
+                    return real(query, **v)
+                gh.pr['headRefOid'] = head
+                if error:
+                    raise OSError(error)
+                return {'createCommitOnBranch': {'commit': {'oid': NEW}}}
+            with self.assertRaises(pr_review.Stop):
+                pr_review.post(gh, {**GRANT, 'fix': True}, verdict, 1001, lambda: None, lambda fork: call, lambda s: None)
+            self.assertEqual(gh.names(), [])
+
+    def test_a_pr_with_a_new_commit_is_armed_and_never_merged(self):
+        gh = GitHub()
+        gh.fail['enablePullRequestAutoMerge'] = 'Pull request is in clean status'
+        self.assertEqual(self.post(gh, self.verdict(gh, fix=self.FIX), grant={**GRANT, 'fix': True})[0], 'incomplete')
+        self.assertNotIn('mergePullRequest', gh.names())
+        self.assertEqual(self.pauses, [5] * 5)
 
     def test_only_objections_in_force_are_open_items(self):
         self.assertEqual([i['id'] for i in pr_review.fetch(GitHub(), 7)[1]], ['R_a', 'R_b', 'T_1'])
@@ -183,6 +264,33 @@ class Posting(unittest.TestCase):
         self.assertEqual(self.post(gh, self.verdict(gh))[0], 'incomplete')
         self.assertNotIn('mergePullRequest', gh.names())
 
+    def test_the_whole_posting_service_with_a_fix(self):
+        for cross, stored, want in ((True, True, 'fork'), (False, True, 't'), (True, False, None)):
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp, tokens = Path(tmp), []
+                gh = GitHub()
+                gh.source = {'isCrossRepository': cross}
+                (tmp / 'grant').write_text(json.dumps({**GRANT, 'fix': True, 'at': time.time()}))
+                (tmp / 'token').write_text('t\n')
+                (tmp / 'fork-token').write_text('fork' if stored else 'none')
+                (tmp / 'v.json').write_text(json.dumps(self.verdict(gh, fix=self.FIX)))
+
+                def graphql(token):
+                    def call(query, **v):
+                        if 'createCommitOnBranch' in query:
+                            tokens.append(token)
+                        return gh(query, **v)
+                    return call
+                with mock.patch.dict('os.environ', CREDENTIALS_DIRECTORY=str(tmp), STATE_DIRECTORY=str(tmp)), \
+                     mock.patch.object(pr_review, 'graphql', graphql), mock.patch('builtins.print'):
+                    pr_review.post_main('7', tmp / 'v.json')
+                result = json.loads((tmp / '7.json').read_text())
+                steps = [json.loads(x) for x in (tmp / 'audit.jsonl').read_text().splitlines()]
+                self.assertEqual((result['state'], result['sha'], result['head']), ('approved', SHA, NEW if want else SHA), result)
+                self.assertEqual((tokens, [x['commit'] for x in steps if x.get('step') == 'createCommitOnBranch']),
+                                 ([want], [NEW]) if want else ([], []))
+                self.assertEqual([x.get('step', x['action']) for x in steps], ['verdict', *gh.names(), 'result'])
+
     def test_an_approval_is_used_once(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
@@ -207,11 +315,16 @@ class Posting(unittest.TestCase):
 
 class Verdict(unittest.TestCase):
     def test_complete_verdicts(self):
-        body, blockers, items = pr_review.parse('--- ATTEMPT 1 of 3\n' + message('request_changes', ['x'])
+        body, blockers, items, nits = pr_review.parse('--- ATTEMPT 1 of 3\n' + message('request_changes', ['x'])
                                                 + '--- ATTEMPT 2 of 3\n' + message(items=[('R1', True)]), 1)
         self.assertIn('x();', body)
-        self.assertEqual((blockers, items), ([], {1: (True, 'a.cpp:1 does it')}))
+        self.assertEqual((blockers, items, nits), ([], {1: (True, 'a.cpp:1 does it')}, []))
         self.assertEqual(pr_review.parse(message('request_changes', items=[('R1', False)]), 1)[2][1][0], False)
+
+    def test_malformed_nits_do_not_cost_the_review(self):
+        for given, want in (('["a  b"]', ['a b']), ('[{"x": 1}, "c", null, " "]', ['c']), ('"x"', []), ('null', []), ('{}', [])):
+            text = message().replace('"items": []', '"items": [], "nits": ' + given)
+            self.assertEqual(pr_review.parse(text, 0)[3], want)
 
     def test_incomplete_or_contradictory_verdicts_stop(self):
         for text, count in ((message(), 1), (message(items=[('R1', True)]), 0), (message(items=[('R1', False)]), 1),
@@ -243,6 +356,93 @@ class Verdict(unittest.TestCase):
             self.assertEqual(json.loads((tmp / 'out').read_text())['id'], 'g1')
 
 
+class Fixing(unittest.TestCase):
+    """fix_nits from run-agent.sh in a real repository, with stand-ins for Claude, the build and the checks."""
+    SCRIPT = (ROOT / 'bin/run-agent.sh').read_text()
+
+    def run_it(self, edit, note=('N1', True), build=0, valid=0, grant=None, **verdict):
+        fn = self.SCRIPT[self.SCRIPT.index('\nfix_nits() {'):self.SCRIPT.index('\nspecial_review() {')]
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            for name in ('repo/src', 'wt', 'logs', 'bin'):
+                (tmp / name).mkdir(parents=True)
+            git = ['git', '-C', str(tmp / 'repo'), '-c', 'user.name=a', '-c', 'user.email=a@b']
+            def commit(**files):
+                for name, text in files.items():
+                    (tmp / 'repo/src' / f'{name}.cpp').write_text(text)
+                subprocess.run([*git, 'add', '-A'], check=True)
+                subprocess.run([*git, 'commit', '-qm', 'x'], check=True)
+                return subprocess.run([*git, 'rev-parse', 'HEAD'], check=True, capture_output=True, text=True).stdout.strip()
+            subprocess.run(['git', 'init', '-q', '-b', 'main', str(tmp / 'repo')], check=True)
+            commit(a='one\n', b='one\n')
+            subprocess.run([*git, 'checkout', '-qb', 'pr'], check=True)
+            sha = commit(a='two\n')
+            for name in ('post_review.py', 'github_control.py'):
+                (tmp / 'bin' / name).symlink_to(ROOT / 'bin' / name)
+            (tmp / 'bin/validate-diff.sh').write_text(f'#!/bin/sh\necho "$DIFF_BASE" > "$OUT/base"\nexit {valid}\n')
+            (tmp / 'bin/validate-diff.sh').chmod(0o755)
+            (tmp / 'python').write_text(f'''#!/bin/sh
+case "$1" in */build_check.py) git -C "$4" show --format=%P --name-only HEAD > "$OUT/built"; exit {build};; esac
+exec {sys.executable} -c 'import sys; sys.path.insert(0, sys.argv[1]); import github_control, runpy
+github_control.contains_secret = lambda text: False
+sys.argv = sys.argv[2:]; runpy.run_path(sys.argv[0], run_name="__main__")' "$OUT/bin" "$@"
+''')
+            (tmp / 'python').chmod(0o755)
+            (tmp / 'grant').write_text(json.dumps(grant or {**GRANT, 'fix': True}))
+            (tmp / 'verdict').write_text(json.dumps({'blockers': [], 'items': [], 'nits': ['typo'], **verdict}))
+            said = json.dumps([{'id': note[0], 'fixed': note[1], 'note': 'Done.'}])
+            script = '''set -euo pipefail
+log() { :; }; record_action() { echo "$*" >> "$OUT/actions"; }; load_skill() { echo; }; sanitize_input() { echo "$1"; }
+render_skill() { echo "$5" > "$OUT/nits"; }
+checkout_pr() { git -C "$WORKSPACE" worktree add -q --detach "$2" pr; }
+run_claude() { ''' + edit + '''
+printf '```nit-fixes\\n%s\\n```\\n' "$SAID" > "$2"; }
+''' + fn + '\nfix_nits 7 "$OUT/grant" "$OUT/verdict"\n[ -z "${REVIEW_DENY:-}" ] && [ "$PWD" = / ]\n'
+            done = subprocess.run(['bash', '-c', script], cwd='/', capture_output=True, text=True, timeout=30, env={
+                'PATH': '/usr/bin:/bin', 'HOME': str(tmp), 'OUT': str(tmp), 'AC_BIN': str(tmp / 'bin'), 'TOOL_PYTHON': str(tmp / 'python'),
+                'AC_WORKTREES': str(tmp / 'wt'), 'WORKSPACE': str(tmp / 'repo'), 'LOGDIR': str(tmp / 'logs'), 'SPECIAL_SHA': sha,
+                'BOT_GIT_NAME': 'bot', 'BOT_GIT_EMAIL': 'b@c', 'SAID': said, 'TMPDIR': str(tmp)})
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(list((tmp / 'wt').iterdir()), [])
+            read = lambda name: (tmp / name).read_text() if (tmp / name).exists() else None
+            self.assertIn(read('base'), (None, sha + '\n'))
+            built = read('built')
+            if built:
+                self.assertEqual(built.split(), [sha, 'src/a.cpp'])   # one commit on the reviewed head
+            self.assertEqual((tmp / 'verdict').stat().st_mode & 0o444, 0o444)   # the posting service reads it
+            return json.loads(read('verdict')).get('fix'), built
+
+    def test_edits_become_part_of_the_verdict(self):
+        commits = 'echo three > src/a.cpp; git -c user.name=c -c user.email=c@d commit -qam c'
+        for edit in ('echo three > src/a.cpp', commits):
+            fix, built = self.run_it(edit)
+            self.assertEqual(fix, {'files': [{'path': 'src/a.cpp', 'content': base64.b64encode(b'three\n').decode()}],
+                                   'nits': [{'nit': 'typo', 'fixed': True, 'note': 'Done.'}]})
+            self.assertTrue(built)
+
+    def test_leaving_every_nit_needs_no_build(self):
+        fix, built = self.run_it(':', ('N1', False))
+        self.assertEqual((fix['files'], fix['nits'][0]['fixed'], built), ([], False, None))
+
+    def test_anything_else_leaves_the_pr_as_it_is(self):
+        good = 'echo three > src/a.cpp'
+        cases = [('echo x > src/b.cpp', {}), ('echo x > src/new.cpp', {}), ('rm src/a.cpp', {}), ('chmod +x src/a.cpp', {}),
+                 ('ln -sf /etc/passwd src/a.cpp', {}), ('seq 300 > src/a.cpp', {}), (':', {}), ('return 1', {}),
+                 (good, {'note': ('N2', True)}), (good, {'note': ('N1', False)}), (good, {'build': 1}), (good, {'build': 2}),
+                 (good, {'valid': 1})]
+        for edit, change in cases:
+            with self.subTest(edit=edit, change=change):
+                fix, _ = self.run_it(edit, **change)
+                self.assertEqual(list(fix), ['failed'])
+                self.assertTrue(fix['failed'].endswith('.'), fix)
+
+    def test_no_fix_run_unless_chosen_and_approved(self):
+        standing = [{'kind': 'review', 'by': 'NF0T', 'resolved': True}]
+        for change in ({'grant': GRANT}, {'blockers': ['x']}, {'nits': []}, {'items': [{**standing[0], 'resolved': False}]},
+                       {'items': standing, 'grant': {**GRANT, 'fix': True, 'dismiss': False}}):
+            self.assertEqual(self.run_it('exit 9', **change), (None, None), change)
+
+
 class Run(unittest.TestCase):
     SCRIPT = (ROOT / 'bin/run-agent.sh').read_text()
 
@@ -266,13 +466,14 @@ log() { :; }; otel_step() { shift; "$@"; }; pr_build_report() { echo ok; }; get_
 github_api() { echo '{"title":"T","user":{"login":"u"}}'; }
 review_single_pr() { echo "$REVIEW_MODEL $REVIEW_EFFORT $SPECIAL_SHA $CLAUDE_MAX_IDLE $REVIEW_DENY" >> "$OUT"
     SPECIAL_LOG=$AC_STATE/private/r.log; echo genuine > "$SPECIAL_LOG"; echo swapped > "$LOGDIR/r.log"; }
-''' + fn + 'special_review t\n[ -z "${REVIEW_MODEL:-}${REVIEW_DENY:-}" ]\n'
+''' + fn + 'fix_nits() { echo "FIX $*" >> "$OUT"; }\nspecial_review t\n[ -z "${REVIEW_MODEL:-}${REVIEW_DENY:-}" ]\n'
             out = Path(tmp, 'out')
             subprocess.run(['bash', '-c', script], check=True, timeout=20,
                            env={'PATH': '/usr/bin:/bin', 'AC_STATE': tmp, 'REVIEW_RESULTS': tmp, 'OUT': str(out), 'TOOL_PYTHON': str(python)})
             lines = out.read_text().splitlines()
             self.assertEqual(Path(tmp, 'logs/r.log').read_text(), 'genuine\n')   # the copy to read later
             self.assertEqual(lines.pop(3), f'{tmp}/asked/7.json genuine')
+            self.assertEqual(lines.pop(3), f'FIX 7 {tmp}/asked/7.json {tmp}/reviews/7.verdict.json')   # before the hand-over
         self.assertEqual([lines[0], *lines[2:]], ['items', 'submit', 'REQUEST post-review-7',
                                                        'ACTION 7 special_review approved success Done.'])
         self.assertTrue(lines[1].startswith(f'claude-fable-5-2 high {SHA} 1800 '))
@@ -459,7 +660,8 @@ class Console(unittest.TestCase):
         def review(login, state, oid, at='2026-01-01T00:00:00Z'):
             return {'state': state, 'submittedAt': at, 'url': 'u', 'author': login and {'login': login}, 'commit': oid and {'oid': oid}}
         node = {'number': 7, 'title': 't', 'url': 'u', 'isDraft': False, 'headRefOid': SHA, 'createdAt': 'c', 'updatedAt': 'u',
-                'body': None, 'additions': 1, 'deletions': 2, 'changedFiles': 3, 'mergeable': 'UNKNOWN', 'reviewDecision': None,
+                'body': None, 'isCrossRepository': True, 'maintainerCanModify': False, 'headRefName': 'b',
+                'headRepository': {'nameWithOwner': 'x/y'}, 'additions': 1, 'deletions': 2, 'changedFiles': 3, 'mergeable': 'UNKNOWN', 'reviewDecision': None,
                 'author': None, 'autoMergeRequest': None, 'labels': {'nodes': []},
                 'commits': {'totalCount': 4, 'nodes': [{'commit': {'statusCheckRollup': {'state': 'FAILURE', 'contexts': {
                     'checkRunCountsByState': [{'state': 'SUCCESS', 'count': 5}, {'state': 'TIMED_OUT', 'count': 1},
@@ -474,6 +676,10 @@ class Console(unittest.TestCase):
                     {'__typename': 'ReopenedEvent', 'createdAt': '2026-01-02', 'actor': {'login': 'a'}}]}}
         p = self.dash._admin_pr(node)
         self.assertEqual((p['author'], p['stage'], p['threads'], p['size']), ('ghost', 'changes', 1, [1, 2, 3, 4]))
+        self.assertEqual((p['can_push'], p['branch']), (False, 'x/y:b'))
+        for change in ({'maintainerCanModify': True}, {'isCrossRepository': False}):
+            self.assertTrue(self.dash._admin_pr({**node, **change})['can_push'])
+        self.assertFalse(self.dash._admin_pr({**node, 'isCrossRepository': False, 'headRepository': None})['can_push'])
         self.assertEqual(p['check_counts'], {'passed': 6, 'failed': 1, 'running': 2})
         self.assertEqual((p['objections'], p['objection_shas']), (['a'], {'a': None}))
         self.assertEqual((p['approvals'], p['reviewers']['a']), (['b'], {'state': 'CHANGES_REQUESTED', 'sha': 'old'}))
@@ -563,7 +769,8 @@ class Console(unittest.TestCase):
         controls = page[page.index('<div id="ctl">'):page.index('<script>')]
         self.assertIn('<input id="merge" type="checkbox">', controls)
         self.assertIn('<input id="dismiss" type="checkbox">', controls)
-        self.assertIn("$('merge').checked=$('dismiss').checked=false;", page)
+        self.assertIn('<input id="fix" type="checkbox">', controls)
+        self.assertEqual(page.count("$('merge').checked=$('dismiss').checked=$('fix').checked=false;"), 2)
         for state in set(re.findall(r"return '(\w+)', f?'", (ROOT / 'bin/post_review.py').read_text())) | {'commented'}:
             self.assertIn(state + ':[', page)
         for name in ('model', 'effort'):

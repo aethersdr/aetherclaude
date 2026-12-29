@@ -44,7 +44,7 @@ emit_empty() { echo '{"findings":[],"errors":[]}'; exit 0; }
 
 # The merge-base, not main's tip: a branch behind main would otherwise count
 # main's later changes as its own. Covers uncommitted work too.
-BASE=$(git -C "$SCAN_ROOT" merge-base main HEAD 2>/dev/null || echo main)
+BASE=$(git -C "$SCAN_ROOT" merge-base "${DIFF_BASE:-main}" HEAD 2>/dev/null || echo "${DIFF_BASE:-main}")
 # The files as they are, whatever the change's own .gitattributes say.
 WHOLE_DIFF=(--text --no-ext-diff --no-textconv --no-renames)
 CHANGED=()

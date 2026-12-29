@@ -215,12 +215,16 @@ changes requested, and those ready to approve (needing review, checks passed, no
 conflicts, no open threads). A PR's row opens to its author, description, activity,
 heads and special reviews. A special review ends in an approval or a change
 request, posted by the `AetherClaude` account; see `bin/post_review.py`. An
-approval also resolves open threads. Two choices are off unless switched on for
+approval also resolves open threads. Three choices are off unless switched on for
 the review. One dismisses other people's change requests; without it, a clean
-review of a PR with such a request is only a comment. The other arms auto-merge,
+review of a PR with such a request is only a comment. One arms auto-merge,
 or merges at once if every required check has already passed, even when an
-optional one failed. Each passkey approval covers one PR, commit, model, effort
-and both choices.
+optional one failed. One lets AetherClaude fix its own small findings when the
+review would end in an approval: it edits only files the PR already changes, the
+result has to pass a debug build with all tests, and the posting service commits it
+to the PR's branch and approves that commit. If any of this fails, the PR is
+approved as it was, and the review says why. Each passkey approval covers one PR, commit, model, effort
+and all three choices.
 
 What a PR is for and what each reviewer asked for are summarized by a small local
 model (`qwen3.5:9b`; install it with `ollama pull qwen3.5:9b`). The dashboard makes
@@ -232,7 +236,9 @@ Every step is recorded: the run in the Agent Walk like any other, what passkeys
 were used for in `/var/log/ac-dispatch/passkey.jsonl`, and what was done on GitHub
 in `/var/lib/ac-review-post/audit.jsonl`. The console's audit log shows both files.
 Store that account's token on the host once, as root:
-`python3 -I /srv/aetherclaude/repo/bin/post_review.py set-token`.
+`python3 -I /srv/aetherclaude/repo/bin/post_review.py set-token`. Fixing nits on a
+contributor's fork needs a second one, a classic token of the same account with only
+the `public_repo` scope: the same command with `set-fork-token`.
 
 DefenseClaw's terminal dashboard, for viewing only:
 `ssh -t <host> sudo /srv/aetherclaude/repo/bin/operator-tui.sh`.

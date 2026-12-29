@@ -8,6 +8,9 @@ After=ac-secrets.service tinyproxy.service
 Type=oneshot
 User=acreview
 LoadCredential=token:/run/ac-secrets/reviewer-token
+# Only for fixes on a contributor's fork; "none" until the token is stored.
+SetCredential=fork-token:none
+LoadCredential=fork-token:/run/ac-secrets/fork-token
 LoadCredential=grant:/var/lib/ac-dispatch/reviews/%i.json
 StateDirectory=ac-review-post
 StateDirectoryMode=0755

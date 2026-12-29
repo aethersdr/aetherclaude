@@ -75,8 +75,11 @@ def describe(worktree):
     """What the service needs to build Claude's repository."""
     def line(*args):
         return git(worktree, *args).decode().strip()
-    return {'source': line('rev-parse', '--path-format=absolute', '--git-common-dir'), 'commit': line('rev-parse', 'HEAD'),
-            'branch': line('branch', '--show-current'), 'main': line('rev-parse', 'refs/heads/main'),
+    main, head = line('rev-parse', 'refs/heads/main'), line('rev-parse', 'HEAD')
+    # A PR's head need not have main's latest commits. Work on it builds on that head.
+    on_main = subprocess.run([*GIT, '-C', worktree, 'merge-base', '--is-ancestor', main, head], timeout=120).returncode == 0
+    return {'source': line('rev-parse', '--path-format=absolute', '--git-common-dir'), 'commit': head,
+            'branch': line('branch', '--show-current'), 'main': main, 'base': main if on_main else head,
             'patch': base64.b64encode(uncommitted(worktree)).decode()}
 
 
@@ -94,8 +97,8 @@ def build(path, r):
     apply_patch(path, base64.b64decode(r['patch']))
 
 
-def take(worktree, main, work):
-    """Put what Claude did into the worktree. The commits must build on main."""
+def take(worktree, base, work):
+    """Put what Claude did into the worktree. The commits must build on base."""
     head = work['h'].decode()
     if len(head) != 40 or set(head) - set('0123456789abcdef'):
         raise ValueError('not a commit')
@@ -107,7 +110,7 @@ def take(worktree, main, work):
                 bundle.flush()
                 git(worktree, '-c', 'fetch.fsckObjects=true', 'fetch', '-q', '--no-tags', '--no-write-fetch-head',
                     bundle.name, '+HEAD:' + ref)
-        git(worktree, 'merge-base', '--is-ancestor', main, head)
+        git(worktree, 'merge-base', '--is-ancestor', base, head)
         git(worktree, 'reset', '-q', '--hard', head)
         git(worktree, 'clean', '-fdq')
         apply_patch(worktree, work['p'])
@@ -205,7 +208,7 @@ def client(argv):
             print(f"claude-run: Claude's service ended without a result ({type(e).__name__})", file=sys.stderr)
     if 'copy' in request and argv[0] == 'claude' and code is not None:
         try:
-            take(cwd, request['copy']['main'], work)
+            take(cwd, request['copy']['base'], work)
         except (OSError, ValueError, subprocess.SubprocessError) as e:
             print(f"claude-run: Claude's changes could not be taken over: {e}", file=sys.stderr)
             code = code or 1
@@ -309,12 +312,12 @@ class Service:
 
     def send_work(self):
         """Claude's commits and its other changes."""
-        path, main = self.copy['cwd'], self.copy['copy']['main']
+        path, base = self.copy['cwd'], self.copy['copy']['base']
         head = git(path, 'rev-parse', 'HEAD').strip()
         with tempfile.TemporaryDirectory() as tmp:
             bundle = b''
-            if git(path, 'rev-list', '-1', 'HEAD', '^' + main):
-                git(path, 'bundle', 'create', '-q', tmp + '/work', 'HEAD', '^' + main)
+            if git(path, 'rev-list', '-1', 'HEAD', '^' + base):
+                git(path, 'bundle', 'create', '-q', tmp + '/work', 'HEAD', '^' + base)
                 with open(tmp + '/work', 'rb') as f:
                     bundle = f.read()
         for kind, data in ((b'h', head), (b'b', bundle), (b'p', uncommitted(path))):
