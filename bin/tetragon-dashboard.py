@@ -12661,15 +12661,11 @@ class H(BaseHTTPRequestHandler):
                 self.send_response(404); self.end_headers()
         elif self.path == '/api/leaderboard':
             try:
-                body = json.dumps(leaderboard_data()).encode()
-                self.send_response(200)
+                status, body = 200, json.dumps(leaderboard_data()).encode()
             except Exception as _e:
                 _log_exc('api_leaderboard', _e)
-                body = json.dumps({'error': 'standings unavailable'}).encode()
-                self.send_response(503)
-            self.send_header('Content-Type', 'application/json')
-            self.send_header('Cache-Control', 'no-cache'); self.end_headers()
-            self.wfile.write(body)
+                status, body = 503, json.dumps({'error': 'standings unavailable'}).encode()
+            self._send_body(body, 'application/json', status, [('Cache-Control', 'no-cache')])
         elif self.path == '/supply-chain' or self.path.startswith('/supply-chain?'):
             try:
                 page = _supply_chain_page()

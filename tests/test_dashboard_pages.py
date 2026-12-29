@@ -1,4 +1,5 @@
 """The dashboard's pages show outside text as text, and requests stay within limits."""
+import gzip
 import hashlib
 import hmac
 import http.client
@@ -108,6 +109,21 @@ class Limits(unittest.TestCase):
                 self.assertIn(b' 408 ', s.recv(100))
         finally:
             td.H.timeout, td.H.send_response = before
+
+    def test_standings_are_compressed(self):
+        before, data = td.leaderboard_data, {'all_time': ['row'] * 5000}
+        try:
+            td.leaderboard_data = lambda: data
+            for encoding in ('gzip', 'identity'):
+                c = http.client.HTTPConnection('127.0.0.1', self.port, timeout=10)
+                self.addCleanup(c.close)
+                c.request('GET', '/api/leaderboard', headers={'Accept-Encoding': encoding})
+                r = c.getresponse()
+                body = r.read()
+                self.assertEqual((r.status, r.getheader('Content-Encoding')), (200, 'gzip' if encoding == 'gzip' else None))
+                self.assertEqual(json.loads(gzip.decompress(body) if encoding == 'gzip' else body), data)
+        finally:
+            td.leaderboard_data = before
 
     def test_ingest_needs_a_signature_even_without_a_secret(self):
         body, before = b'{"events": []}', td.WEBHOOK_SECRET
