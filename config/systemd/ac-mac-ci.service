@@ -1,0 +1,41 @@
+[Unit]
+Description=AetherSDR backup Mac runner controller
+Requires=tinyproxy.service
+Wants=ac-secrets.service network-online.target
+After=ac-secrets.service tinyproxy.service network-online.target
+
+[Service]
+User=acmacci
+LoadCredential=token:/run/ac-secrets/mac-ci-token
+LoadCredential=ssh-key:/run/ac-secrets/mac-ci-ssh-key
+# The Macs' addresses and host keys belong to the host, not to this repository.
+LoadCredential=config:/etc/aetherclaude/mac-ci/config.json
+LoadCredential=known-hosts:/etc/aetherclaude/mac-ci/known_hosts
+StateDirectory=ac-mac-ci
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/bin/python3 -I /srv/aetherclaude/repo/bin/mac_ci.py
+Restart=always
+RestartSec=30
+MemoryMax=512M
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectProc=invisible
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=yes
+# GitHub is reached through the local proxy. A host drop-in allows the Macs.
+Environment=HTTPS_PROXY=http://127.0.0.1:8888
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target

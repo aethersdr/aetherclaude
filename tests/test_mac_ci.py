@@ -1,0 +1,185 @@
+"""Unit tests for the backup Mac runner controller (bin/mac_ci.py).
+
+Run: python3 tests/test_mac_ci.py
+
+The invariants under test: only main and open PRs by people with write access
+are built, exactly the commit that was checked is built, a Mac never gets more
+jobs than it has places, and each job's runner is removed afterwards.
+"""
+import importlib.util
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+_SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'bin', 'mac_ci.py')
+spec = importlib.util.spec_from_file_location('mac_ci', _SRC)
+mc = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mc)
+
+HEAD, MERGE, MAIN = 'a' * 40, 'b' * 40, 'c' * 40
+P = f'repos/{mc.REPO}'
+
+
+def pr_run(**kw):
+    return {'id': 5, 'run_attempt': 1, 'updated_at': 'x', 'head_sha': HEAD, 'event': 'pull_request', 'head_branch': 'fix',
+            'head_repository': {'full_name': 'ann/AetherSDR', 'owner': {'login': 'ann'}}, **kw}
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        (self.dir / 'config').write_text(json.dumps({'runner_group': 3, 'macs': [
+            {'name': 'one', 'address': '192.0.2.1', 'slots': 1}, {'name': 'two', 'address': '192.0.2.2', 'slots': 2}]}))
+        self.pr = {'number': 7, 'user': {'login': 'ann'}, 'mergeable': True, 'merge_commit_sha': MERGE,
+                   'head': {'sha': HEAD, 'repo': {'full_name': 'ann/AetherSDR'}}}
+        self.api = {
+            f'{P}/git/ref/heads/main': {'object': {'sha': MAIN}},
+            f'{P}/pulls?state=open&base=main&per_page=100': [self.pr], f'{P}/pulls/7': self.pr,
+            f'{P}/collaborators/ann/permission': {'user': {'type': 'User'}, 'role_name': 'write'},
+            f'{P}/git/commits/{MERGE}': {'parents': [{'sha': MAIN}, {'sha': HEAD}]},
+            f'{P}/contents/.github/workflows/{mc.WORKFLOW}?ref=main': {'sha': 'w1'},
+            f'{P}/contents/.github/workflows/{mc.WORKFLOW}?ref={mc.BRANCH}': {'sha': 'w1'}}
+        self.calls, self.lines, self.ready = [], [], {'192.0.2.1': '', '192.0.2.2': ''}
+        for name, value in (('CREDS', self.dir), ('STATE', self.dir), ('gh', self.gh), ('active', {}), ('cache', {}),
+                            ('log', lambda *a: self.lines.append(' '.join(map(str, a))))):
+            p = mock.patch.object(mc, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def gh(self, path, method='GET', body=None):
+        self.calls.append((method, path, body))
+        if path not in self.api:
+            raise RuntimeError(f'{method} {path}: HTTP 404')
+        if isinstance(self.api[path], Exception):
+            raise self.api[path]
+        return self.api[path]
+
+
+class Trust(Case):
+    def test_main_and_team_prs(self):
+        self.assertEqual(mc.resolve(pr_run()), (HEAD, MERGE, '#7 by ann'))
+        push = pr_run(event='push', head_branch='main', head_sha=MAIN)
+        self.assertEqual(mc.resolve(push), (MAIN, MAIN, 'main'))
+        for other in ({**push, 'head_sha': HEAD}, {**push, 'head_branch': 'x'}, pr_run(event='schedule'), pr_run(head_repository=None)):
+            self.assertIsInstance(mc.resolve(other), str)
+
+    def test_who_is_trusted(self):
+        path = f'{P}/collaborators/ann/permission'
+        for answer in ({'user': {'type': 'User'}, 'role_name': 'read'}, {'user': {'type': 'Bot'}, 'role_name': 'write'},
+                       RuntimeError('GET x: HTTP 404 Not Found')):
+            self.api[path] = answer
+            self.assertIn('not on the allowed team', mc.resolve(pr_run()))
+        # GitHub failing says nothing about the person: ask again later.
+        self.api[path] = RuntimeError('GET x: HTTP 502')
+        with self.assertRaises(RuntimeError):
+            mc.resolve(pr_run())
+        for login in mc.EXCLUDE:
+            self.assertFalse(mc.trusted(login.upper()))
+
+    def test_only_the_commit_that_was_checked(self):
+        self.api[f'{P}/git/commits/{MERGE}'] = {'parents': [{'sha': MAIN}, {'sha': 'd' * 40}]}
+        self.assertIn('out of date', mc.resolve(pr_run()))
+        self.pr['mergeable'] = None
+        self.assertIn('not mergeable', mc.resolve(pr_run()))
+        self.assertIsInstance(mc.resolve(pr_run(head_repository={'full_name': 'bob/AetherSDR', 'owner': {'login': 'bob'}})), str)
+        self.pr['head']['repo']['full_name'] = 'bob/AetherSDR'
+        self.assertIn('belongs to bob', mc.resolve(pr_run(head_repository={'full_name': 'bob/AetherSDR', 'owner': {'login': 'bob'}})))
+
+    def test_only_jobs_that_never_had_a_mac(self):
+        job = lambda **k: {'name': 'check-macos', 'runner_id': 0, 'conclusion': 'cancelled', 'steps': [], **k}
+        path = f'{P}/actions/runs/5/jobs?filter=all&per_page=100'
+        for jobs, want in (([job()], True), ([job(), job(runner_id=9)], False), ([job(conclusion=None)], False),
+                           ([job(steps=[1])], False), ([job(name='check-windows')], False)):
+            self.api[path] = {'jobs': jobs}
+            self.assertEqual(mc.starved(5), want)
+
+
+class Rounds(Case):
+    def setUp(self):
+        super().setUp()
+        self.started = []
+
+        def run(cmd, **kw):
+            why = self.ready[cmd[-2].split('@')[1]]
+            return mock.Mock(returncode=1 if why else 0, stdout=why)
+        for p in (mock.patch.object(mc.subprocess, 'run', run),
+                  mock.patch.object(mc, 'candidates', lambda done: [r for r in [pr_run()] if HEAD not in done]),
+                  mock.patch.object(mc, 'start', lambda name, job: self.started.append((name, *job)))):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_first_free_mac_and_never_twice(self):
+        mc.poll(None)
+        mc.poll(None)
+        self.assertEqual(self.started, [('one', HEAD, MERGE, '#7 by ann')])
+
+    def test_places(self):
+        mc.active['x'] = 'one'
+        self.assertEqual(mc.free_mac(), ('two', ''))
+        mc.active.update(y='two', z='two')
+        self.assertEqual(mc.free_mac(), (None, 'one: busy; two: busy'))
+        self.assertEqual(mc.free_mac('three')[0], None)
+
+    def test_no_mac_is_said_once_and_the_job_stays(self):
+        self.ready = dict.fromkeys(self.ready, 'on battery')
+        said = mc.poll(None)
+        self.assertEqual(mc.poll(said), said)
+        self.assertEqual((len(self.lines), self.started, mc.load()), (1, [], {}))
+
+    def test_another_workflow_on_the_branch_starts_nothing(self):
+        self.api[f'{P}/contents/.github/workflows/{mc.WORKFLOW}?ref=main'] = {'sha': 'w2'}
+        said = mc.poll(None)
+        mc.poll(said)
+        self.assertEqual((self.started, len(self.lines)), ([], 1))
+        self.assertFalse([c for c in self.calls if c[0] != 'GET'])
+
+    def test_by_hand(self):
+        self.api[f'{P}/actions/workflows/ci.yml/runs?head_sha={HEAD}'] = {'workflow_runs': [pr_run()]}
+        self.api[f'{P}/actions/workflows/ci.yml/runs?head_sha={MAIN}'] = {'workflow_runs': []}
+        ask = self.dir / 'run'
+        ask.write_text(f'{HEAD} two\n')
+        mc.by_hand()
+        self.assertEqual(self.started, [('two', HEAD, MERGE, '#7 by ann')])
+        self.assertFalse(ask.exists())
+        for text in ('', 'main', f'{HEAD} one more', f'{HEAD} three', MAIN):
+            ask.write_text(text)
+            mc.by_hand()
+        self.assertEqual((len(self.started), len(self.lines)), (1, 5))
+
+
+class Job(Case):
+    def job(self, output):
+        runs = f'{P}/actions/workflows/{mc.WORKFLOW}/runs?per_page=20'
+        self.api |= {f'orgs/{mc.ORG}/actions/runners/generate-jitconfig': {'runner': {'id': 44}, 'encoded_jit_config': 'JIT'},
+                     f'{P}/actions/workflows/{mc.WORKFLOW}/dispatches': None, runs: {'workflow_runs': []},
+                     f'orgs/{mc.ORG}/actions/runners/44': None}
+        vm = mock.Mock(stdout=iter(output), returncode=0)
+        vm.poll.return_value = 0
+        mc.active[HEAD] = 'one'
+        with mock.patch.object(mc.subprocess, 'Popen', return_value=vm) as popen:
+            mc.run_job('one', HEAD, MERGE, '#7')
+        self.assertEqual(mc.active, {})
+        self.assertEqual(self.calls[-1][:2], ('DELETE', f'orgs/{mc.ORG}/actions/runners/44'))
+        vm.stdin.write.assert_called_once_with('JIT\n')
+        self.assertNotIn('JIT', ' '.join(popen.call_args[0][0]))
+        return [c for c in self.calls if c[1].endswith('/dispatches')], self.calls[0][2]
+
+    def test_dispatched_once_the_runner_is_up(self):
+        sent, runner = self.job(['RUNNER-STARTED\n', 'done\n'])
+        self.assertEqual(runner['runner_group_id'], 3)
+        self.assertRegex(runner['name'], '^aether-mac-[0-9a-f]{32}$')
+        self.assertEqual([s[2] for s in sent], [{'ref': mc.BRANCH, 'inputs': {
+            'status_sha': HEAD, 'build_sha': MERGE, 'runner_label': runner['labels'][0]}}])
+
+    def test_nothing_dispatched_without_a_vm(self):
+        self.assertEqual(self.job(['ISOLATION CHECK FAILED\n'])[0], [])
+        self.assertIn('FAILED #7: VM did not start', self.lines)
+
+
+if __name__ == '__main__':
+    unittest.main()

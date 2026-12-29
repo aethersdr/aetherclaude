@@ -240,6 +240,19 @@ Store that account's token on the host once, as root:
 contributor's fork needs a second one, a classic token of the same account with only
 the `public_repo` scope: the same command with `set-fork-token`.
 
+`ac-mac-ci.service` starts AetherSDR's `macos-backup.yml` on the maintainer's own
+Macs when GitHub had no Mac for a commit; see `bin/mac_ci.py`. It needs, as root:
+
+- `/etc/aetherclaude/mac-ci/config.json` (the Macs and the runner group; format in
+  `config()`) and `known_hosts` beside it, plus a drop-in for the unit with an
+  `IPAddressAllow=` for each Mac
+- `bin/ac-secrets.sh set mac-ci-ssh-key` and `bin/ac-secrets.sh set mac-ci-token`.
+  The token is a fine-grained one for AetherSDR: Actions write, Contents and Pull
+  requests read, and the organization's Self-hosted runners write
+
+When `macos-backup.yml` changes on `main`, move the `macos-backup` branch to `main`
+by hand; the service starts no jobs until then and says so in its log.
+
 DefenseClaw's terminal dashboard, for viewing only:
 `ssh -t <host> sudo /srv/aetherclaude/repo/bin/operator-tui.sh`.
 
