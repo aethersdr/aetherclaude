@@ -20,6 +20,7 @@ Environment=HTTPS_PROXY=http://127.0.0.1:8888 HTTP_PROXY=http://127.0.0.1:8888 N
 ExecStart=/srv/aetherclaude/repo/.venv/bin/python3 -B /srv/aetherclaude/repo/bin/tetragon-dashboard.py --bind 127.0.0.1 --port 8080
 Restart=on-failure
 RestartSec=5
+MemoryMax=4G
 NoNewPrivileges=yes
 PrivateTmp=yes
 PrivateDevices=yes
