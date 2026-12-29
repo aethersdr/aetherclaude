@@ -296,7 +296,7 @@ const FIRST_ICON='<span class="first" title="__T__" aria-label="First-time contr
 const CORE_ICON='<span class="core" title="Core dev team" aria-label="Core dev team"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5z" fill="currentColor"/><path d="m8.5 12 2.5 2.5 4.5-5" fill="none" stroke="var(--bg)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>';
 const avatarOf=r=>r.avatar||(r.login.startsWith('oc:')?'https://opencollective.com/static/images/default-guest-logo.svg':`https://github.com/${r.login}.png`);
 const LABEL={discussion_comment:'Discussion comment',issue_comment:'Issue comment',pr_comment:'PR comment',discussion_open:'Started discussion',discussion_answer:'Accepted answer',issue_open:'Opened issue',issue_confirmed:'Issue confirmed',issue_fixed:'Issue fixed',pr_open:'Opened PR',pr_merged:'PR merged',pr_closes_issue:'PR closes issue',pr_tests:'PR adds tests',first_merged_pr:'First merged PR',review_approve:'Approved',review_changes:'Requested changes',review_comment:'Review comments',merge_other:'Merged a PR',main_fixed:'Fixed main',revert_merged:'Revert merged',issue_triaged:'Triaged an issue',issue_closed:'Closed an issue',pr_shepherd:'Shepherded a PR',review_first_fast:'First review within 24h',release_published:'Published a release',break_approver:'Approved a break',backer_contribution:'Open Collective contribution',break_author:'Broke main',break_merger:'Merged a break',break_self_fix:'Fixed own break',spam:'Spam/invalid'};
-const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const refUrl=r=>r.startsWith('file#')?`https://github.com/${D.repo}/blob/main/${r.slice(5)}`:r.startsWith('oc#')?'https://opencollective.com/aethersdr/transactions':(r=>{const [t,n]=r.split('#');return `https://github.com/${D.repo}/${t==='pr'?'pull':t==='discussion'?'discussions':t==='release'?'releases/tag':t==='oc'?'__oc__':'issues'}/${n}`})(r);
 const fmtD=s=>s?new Date(s).toLocaleDateString(undefined,{month:'short',day:'numeric'})+' '+new Date(s).toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit'}):'';
 function start(data){
@@ -707,7 +707,7 @@ const ACH_TIERS=[10,50,100,250];
 function achTitle(a,b){return a.name+': '+a.desc+(b?' Earned '+fmtDay(b.at)+(b.ref?' ('+b.ref+')':'')+(b.count>1?' · ×'+b.count:'')+(b.areas?' · '+b.areas.join(', '):''):'')}
 function achShelf(list,login){const cat=D.achievements||[];
   return achSort(list).map(b=>{const a=cat.find(x=>x.id===b.id);if(!a)return '';
-    return `<button type="button" class="card" title="${esc(a.name)}" onclick="event.stopPropagation();achOpen('${esc(login)}','${a.id}')">${achSvg(a.id,a.name,achOpt(a,b))}</button>`}).join('')}
+    return `<button type="button" class="card" title="${esc(a.name)}" data-login="${esc(login)}" data-id="${esc(a.id)}" onclick="event.stopPropagation();achOpen(this.dataset.login,this.dataset.id)">${achSvg(a.id,a.name,achOpt(a,b))}</button>`}).join('')}
 // Click a card: its back appears, then it flips over and grows. One detail
 // of the picture (ACH_EGG) links to the entry that earned it.
 function achOpen(login,id){

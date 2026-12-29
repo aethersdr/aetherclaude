@@ -5568,7 +5568,6 @@ def _scan_rings_once(ring_stats):
 
     # Parse orchestrator log for issue titles
     try:
-        import re
         issue_titles = {}
         with open(ORCHESTRATOR_LOG) as of:
             for oline in of:
@@ -8208,7 +8207,7 @@ function mciJobFailHtml(f,repo,opt){opt=opt||{};
   const where=ft.length?`${ft.length} test${ft.length===1?'':'s'} failed`
     :(f.failed_step?`failed at <i>${esc(String(f.failed_step))}</i>`:esc(String(f.conclusion||'failed')));
   let h=`<div class="mci-kv">`+mciKv('job',`<b>${esc(String(f.job))}</b> <span class="dim">${where}</span>`+
-    (f.issue?` <a href="https://github.com/${U(repo)}/issues/${f.issue}" target="_blank">#${f.issue} &#x2197;</a>`:''));
+    (f.issue?` <a href="https://github.com/${U(repo)}/issues/${esc(f.issue)}" target="_blank">#${esc(f.issue)} &#x2197;</a>`:''));
   if(d&&!(d.kind==='tests'&&ft.length)){
     h+=mciKv('cause',`<b>${esc(d.summary)}</b>${d.disk_free?` <span class="dim">${esc(d.disk_free)} free</span>`:''}`,{style:'color:var(--warn)'});
     if(d.file)h+=mciKv(d.kind==='disk'||d.kind==='oom'?'compiling':'at',`<code>${esc(d.file)}</code>`,{title:d.file});
@@ -8516,7 +8515,7 @@ function renderExec(d){
     // no html_url, e.g. PR reviews); trace_id deep-links the Agent Walk.
     const num=a.num||'';
     const ttl=num?(titlesX[num]||titlesX['d'+num]||titlesX['pr'+num]||''):'';
-    const gh=a.link||a.url||'';
+    const gh=safeUrl(a.link||a.url);
     const ghLink=gh?`<a href="${gh}" target="_blank">${num?'#'+esc(num):'link'}${ttl?' — '+esc(ttl.substring(0,40)):''} &#8599;</a>`:'';
     const walk=a.trace_id?`<a href="/agent-walk?trace=${encodeURIComponent(a.trace_id)}" target="_blank" title="Open in Agent Walk" style="color:#5de3ff;margin-left:8px">walk &#8599;</a>`:'';
     return `<div class="x-row"><span class="tm">${fmtTime(a.time)}</span><span>${esc(a.op||'')}</span>${ghLink}${walk}</div>`;
@@ -8532,7 +8531,9 @@ function pollTrends(){
     if(curView==='exec'&&lastData&&lastData.stats)renderExec(lastData);
   }).catch(()=>{});
 }
-function esc(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}
+function esc(s){return String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';')}
+function safeUrl(u){return String(u??'').startsWith('https://')?esc(u):''}
+function openWalk(el){window.open('/agent-walk?trace='+encodeURIComponent(el.dataset.trace),'_blank')}
 let _refreshTimer=null;
 function debouncedRefresh(){clearTimeout(_refreshTimer);_refreshTimer=setTimeout(refresh,300)}
 // Server emits all event timestamps as ISO-8601 UTC with Z and millisecond
@@ -8541,7 +8542,7 @@ function debouncedRefresh(){clearTimeout(_refreshTimer);_refreshTimer=setTimeout
 function fmtTime(s){
   if(!s) return '';
   const dt=new Date(s);
-  if(isNaN(dt.getTime())) return s.substring(11,23);
+  if(isNaN(dt.getTime())) return '';
   const hms=dt.toLocaleTimeString('en-US',{hour12:false,hour:'2-digit',minute:'2-digit',second:'2-digit'});
   const ms=String(dt.getMilliseconds()).padStart(3,'0');
   return `${hms}.${ms}`;
@@ -8573,9 +8574,9 @@ for(const e of events){
 let t='';
 t=fmtTime(e.time);
 let c='ev';if(e.source==='skill-dispatch')c='ev skill-dispatch';else if(e.source==='claude-code')c='ev claude-code';else if(e.source==='nftables')c='ev nftables';else if(e.source==='mcp-scan')c='ev mcp-scan';else if(e.source==='skill-scan')c='ev skill-scan';else if(e.source==='tinyproxy')c='ev tinyproxy';else if(e.source==='codeguard')c='ev guard';else if(e.source==='mcp')c='ev mcp';else if(e.source==='webhook')c='ev webhook';else if(e.source==='defenseclaw')c='ev defenseclaw';else if(e.is_agent)c='ev agent';
-const p=e.policy?`<span class="pol">[${e.policy}]</span>`:'';
-const st=e.source||'tetragon';
-h+=`<div class="${c}"><span class="tm">${t}</span><span class="tp ${e.type}">${e.type}</span><span class="uid">${e.uid}</span><span class="bin">${e.binary.split('/').pop()}</span><span class="args">${esc(e.args)} ${p} <span class="stag ${st}">${st}</span></span></div>`}
+const p=e.policy?`<span class="pol">[${esc(e.policy)}]</span>`:'';
+const st=esc(e.source||'tetragon'),ty=esc(e.type);
+h+=`<div class="${c}"><span class="tm">${t}</span><span class="tp ${ty}">${ty}</span><span class="uid">${esc(e.uid)}</span><span class="bin">${esc(String(e.binary||'').split('/').pop())}</span><span class="args">${esc(e.args)} ${p} <span class="stag ${st}">${st}</span></span></div>`}
 document.getElementById('evts').innerHTML=h;
 }
 // One poll at a time: the next is scheduled when this one finishes (a slow
@@ -8664,12 +8665,12 @@ const lifeRoi=lifeCost-lifeSub;
 const lifeRoiColor=lifeRoi>=0?'#27a86f':'#b3831c';
 const lifeRoiLabel=lifeRoi>=0?'Lifetime ROI (profit)':'Lifetime ROI (building)';
 const lifePct=Math.round((lifeCost/lifeSub)*100);
-th+=`<div class="si"><span class="n">— This Cycle (since ${cyc.cycle_start_iso||'?'}) —</span><span class="c"></span></div>`;
+th+=`<div class="si"><span class="n">— This Cycle (since ${esc(cyc.cycle_start_iso||'?')}) —</span><span class="c"></span></div>`;
 th+=`<div class="si"><span class="n">MAX Subscription</span><span class="c">$${cycSub}</span></div>`;
 th+=`<div class="si"><span class="n">Cycle API Cost</span><span class="c">$${cycCost.toFixed(2)}</span></div>`;
 th+=`<div class="si"><span class="n" style="color:${cycRoiColor}">${cycRoiLabel}</span><span class="c" style="color:${cycRoiColor}">${cycRoi>=0?'+':''}$${cycRoi.toFixed(2)}</span></div>`;
 th+=`<div class="si"><span class="n">Cycle Breakeven</span><span class="c">${cycPct}%</span></div>`;
-th+=`<div class="si"><span class="n">— Lifetime (since ${life.subscription_start_iso||'?'}, ${cycles} cycle${cycles===1?'':'s'}) —</span><span class="c"></span></div>`;
+th+=`<div class="si"><span class="n">— Lifetime (since ${esc(life.subscription_start_iso||'?')}, ${cycles} cycle${cycles===1?'':'s'}) —</span><span class="c"></span></div>`;
 th+=`<div class="si"><span class="n">Lifetime Subscription</span><span class="c">$${lifeSub.toFixed(2)}</span></div>`;
 th+=`<div class="si"><span class="n">Lifetime API Cost</span><span class="c">$${lifeCost.toFixed(2)}</span></div>`;
 th+=`<div class="si"><span class="n" style="color:${lifeRoiColor}">${lifeRoiLabel}</span><span class="c" style="color:${lifeRoiColor}">${lifeRoi>=0?'+':''}$${lifeRoi.toFixed(2)}</span></div>`;
@@ -8708,11 +8709,11 @@ document.getElementById('github-activity').innerHTML=gh||'<div class="si"><span 
 let cs='';
 cs+=`<div class="si clickable" onclick="showMcpScan()"><span class="n"><span class="stag codeguard">scan</span> MCP Scanner</span><span class="c">${r.r6_mcp_tools_scanned||0} tools · ${r.r6_mcp_threats||0} threats</span></div>`;
 cs+=`<div class="si clickable" onclick="showPromptScan()"><span class="n"><span class="stag codeguard">scan</span> Prompt Scanner</span><span class="c">${r.r6_prompts_scanned||0} prompts · ${r.r6_prompt_threats||0} threats · ${r.r6_prompt_advisory||0} advisory</span></div>`;
-cs+=`<div class="si clickable" onclick="showSkillScan()"><span class="n"><span class="stag codeguard">scan</span> Skill Scanner</span><span class="c">${r.r6_skill_status||'unknown'}</span></div>`;
+cs+=`<div class="si clickable" onclick="showSkillScan()"><span class="n"><span class="stag codeguard">scan</span> Skill Scanner</span><span class="c">${esc(r.r6_skill_status||'unknown')}</span></div>`;
 cs+=`<div class="si clickable" onclick="showCodeGuard()"><span class="n"><span class="stag codeguard">scan</span> CodeGuard</span><span class="c">${r.r6_files_scanned||0} files · ${r.r6_findings||0} findings</span></div>`;
 cs+=`<div class="si clickable" onclick="showTetragon()"><span class="n"><span class="stag tetragon">ebpf</span> Tetragon</span><span class="c" style="color:#27a86f">active</span></div>`;
 cs+=`<div class="si clickable" onclick="showAibom()"><span class="n"><span class=\"stag codeguard\">scan</span> AIBOM (C++)</span><span class="c">${r.r6_aibom_components||0} components · ${r.r6_aibom_models||0} models</span></div>`;
-cs+=`<div class="si clickable" onclick="showAntares()"><span class="n"><span class="stag mcp">detect</span> Antares Detector</span><span class="c">${r.r6_antares_verdict==='localized'?`${r.r6_antares_candidates||0} localized`:`${(r.r6_antares_candidates||0)} candidates`}${r.r6_antares_last_issue?` · #${r.r6_antares_last_issue}`:''}</span></div>`;
+cs+=`<div class="si clickable" onclick="showAntares()"><span class="n"><span class="stag mcp">detect</span> Antares Detector</span><span class="c">${r.r6_antares_verdict==='localized'?`${esc(r.r6_antares_candidates||0)} localized`:`${esc(r.r6_antares_candidates||0)} candidates`}${r.r6_antares_last_issue?` · #${esc(r.r6_antares_last_issue)}`:''}</span></div>`;
 cs+=`<div class="si"><span class="n muted">AI Defense SDK</span><span class="c muted">pending license</span></div>`;
 cs+=`<div class="si"><span class="n muted">A2A Scanner</span><span class="c muted">single agent (N/A)</span></div>`;
 cs+=`<div class="si"><span class="n">Project SBOM</span><span class="c"><a href="/sbom.json" target="_blank" style="color:#5de3ff;text-decoration:none">View</a></span></div>`;
@@ -8742,16 +8743,16 @@ const col=opColors[a.op]||'#c8d8e8';
 const t=fmtTime(a.time);
 const num=a.num||'';
 const title=num?(titles[num]||titles['d'+num]||titles['pr'+num]||''):'';
-const titleStr=title?` — ${title.substring(0,40)}`:'';
-const gh=a.link||a.url||'';
-const ghLink=gh?` <a href="${gh}" target="_blank" style="color:#c8d8e8;text-decoration:none">${num?'#'+num:'link'}${titleStr} &#8599;</a>`:'';
+const titleStr=title?` — ${esc(title.substring(0,40))}`:'';
+const gh=safeUrl(a.link||a.url);
+const ghLink=gh?` <a href="${gh}" target="_blank" style="color:#c8d8e8;text-decoration:none">${num?'#'+esc(num):'link'}${titleStr} &#8599;</a>`:'';
 const walk=a.trace_id?` <a href="/agent-walk?trace=${encodeURIComponent(a.trace_id)}" target="_blank" title="Open in Agent Walk" style="color:#5de3ff;text-decoration:none">walk &#8599;</a>`:'';
-ph+=`<div class="si"><span class="n"><span style="color:#505060;font-size:10px">${t}</span> <span style="color:${col}">${a.op}</span>${ghLink}${walk}</span></div>`;
+ph+=`<div class="si"><span class="n"><span style="color:#505060;font-size:10px">${t}</span> <span style="color:${col}">${esc(a.op)}</span>${ghLink}${walk}</span></div>`;
 }
 document.getElementById('pols').innerHTML=ph||'<div class="si"><span class="n muted">Waiting for agent activity...</span></div>';
 
 // Alerts
-let ah='';for(const a of(s.alerts||[]).reverse())ah+=`<div class="ai ${a.severity}"><div class="msg">${esc(a.msg)}</div><div class="at">${fmtTime(a.time)}</div></div>`;
+let ah='';for(const a of(s.alerts||[]).reverse())ah+=`<div class="ai ${esc(a.severity)}"><div class="msg">${esc(a.msg)}</div><div class="at">${fmtTime(a.time)}</div></div>`;
 document.getElementById('als').innerHTML=ah||'<div class="si"><span class="n muted">No alerts</span></div>';
 }
 // Eval panel — per-flow Galileo scores + recent runs deep-linking to the
@@ -8776,8 +8777,8 @@ h+='<div style="margin-top:6px;border-top:1px solid #1a2230;padding-top:4px">';
 for(const e of recent.slice(0,6)){
 const scol=e.status==='ok'?'#27a86f':'#e8506a';
 const ref=e.ref?('#'+esc(String(e.ref))):'';
-const walk=e.trace_id?`onclick="window.open('/agent-walk?trace='+encodeURIComponent('${e.trace_id}'),'_blank')" style="cursor:pointer"`:'';
-const gal=e.galileo_trace_url?` <a href="${e.galileo_trace_url}" target="_blank" style="color:#5de3ff;text-decoration:none;font-size:10px">&#8599;G</a>`:'';
+const walk=e.trace_id?`data-trace="${esc(e.trace_id)}" onclick="openWalk(this)" style="cursor:pointer"`:'';
+const gal=safeUrl(e.galileo_trace_url)?` <a href="${safeUrl(e.galileo_trace_url)}" target="_blank" style="color:#5de3ff;text-decoration:none;font-size:10px">&#8599;G</a>`:'';
 h+=`<div class="si" ${walk}><span class="n"><span style="color:#505060;font-size:10px">${fmtTime(e.ts)}</span> <span style="color:${scol}">&#9679;</span> <span style="color:#c8d8e8">${esc(e.flow)}${ref}</span>${gal}</span></div>`;
 }
 h+='</div>';}
@@ -8968,7 +8969,7 @@ const sc=hasCand?'HIGH':'SAFE';
 fh+=`<div class="modal-finding ${sc}" style="margin-bottom:8px">`;
 fh+=`<span class="sev ${sc}">${hasCand?'CANDIDATES':antVerdictLabel(r0.verdict)}</span> `;
 fh+=`<strong>${r0.issue?'#'+esc(String(r0.issue)):'(no issue)'}</strong>${r0.cwe?` · ${esc(r0.cwe)}`:''}`;
-fh+=`<span style="color:#5f708a;font-size:10px;margin-left:6px">${esc(ts)} · ${r0.commands_used||0} cmds</span>`;
+fh+=`<span style="color:#5f708a;font-size:10px;margin-left:6px">${esc(ts)} · ${esc(r0.commands_used||0)} cmds</span>`;
 if(hasCand){
 // One shared rationale (old rows duplicated the run-level text onto every
 // file) renders once below the list; distinct per-file reasons render
@@ -8978,7 +8979,7 @@ const uniq=[...new Set(fr.map(x=>x.rationale||''))];
 const shared=(uniq.length===1)?uniq[0]:null;
 fh+='<div style="margin-top:4px">';
 for(const f of fr){
-fh+=`<div class="detail" style="margin-top:2px"><span style="color:#e85578;font-weight:600">${f.rank}.</span> <code>${esc(f.file)}</code></div>`;
+fh+=`<div class="detail" style="margin-top:2px"><span style="color:#e85578;font-weight:600">${esc(f.rank)}.</span> <code>${esc(f.file)}</code></div>`;
 if(!shared&&f.rationale)fh+=`<div class="detail" style="margin:1px 0 4px 18px;color:#c4d4e8">${esc(f.rationale)}</div>`;}
 fh+='</div>';
 if(shared)fh+=`<div class="detail" style="margin-top:4px;color:#c4d4e8">${esc(shared)}</div>`;
@@ -9022,7 +9023,7 @@ if(vs.length>0){
   for(const v of vs){
     const sc=vulnSev(v.severity);
     const sum=esc((v.summary||'').substring(0,120))||'(no summary)';
-    const link=(v.references&&v.references[0])?` <a href="${esc(v.references[0])}" target="_blank" style="color:#5de3ff;text-decoration:none">[advisory]</a>`:'';
+    const link=safeUrl((v.references||[])[0])?` <a href="${safeUrl(v.references[0])}" target="_blank" style="color:#5de3ff;text-decoration:none">[advisory]</a>`:'';
     fh+=`<div class="detail" style="margin-left:6px;margin-top:3px;font-size:10px;color:#a0a8b0;line-height:1.4"><span class="sev ${sc}" style="font-size:9px;padding:1px 5px">${esc(v.severity||'UNKNOWN')}</span> <code style="color:#7080a0">${esc(v.id||'')}</code>${link} — ${sum}</div>`;
   }
 }
@@ -9106,12 +9107,12 @@ if(start&&end){const ms=end-start; const m=Math.floor(ms/60000); const s=Math.fl
 const evType=(t.binary||'').replace('github:','');
 const startStr=start?start.toISOString().substr(11,8):'';
 const summary=t.summary||'(no summary)';
-fh+=`<div class="modal-finding SAFE clickable" style="margin-bottom:2px;padding:4px 8px;cursor:pointer" onclick="window.open('/agent-walk?trace='+encodeURIComponent('${t.trace_id}'),'_blank')">`;
+fh+=`<div class="modal-finding SAFE clickable" style="margin-bottom:2px;padding:4px 8px;cursor:pointer" data-trace="${esc(t.trace_id)}" onclick="openWalk(this)">`;
 fh+=`<span style="color:#607080;margin-right:8px">${esc(startStr)}</span>`;
 if(dur)fh+=`<span style="color:#80ffaa;margin-right:6px">(${dur})</span>`;
-fh+=`<span style="color:#b3831c;margin-right:6px">${(t.event_count||0).toLocaleString()} ev</span>`;
+fh+=`<span style="color:#b3831c;margin-right:6px">${Number(t.event_count||0).toLocaleString()} ev</span>`;
 if(evType)fh+=`<span style="color:#5de3ff;margin-right:6px">${esc(evType)}</span>`;
-fh+=`<span>${esc(summary).substring(0,80)}</span>`;
+fh+=`<span>${esc(summary.substring(0,80))}</span>`;
 fh+='</div>';}
 fh+='</div>';}
 // Brief sandboxing config (compressed from the prior static dump)
@@ -9152,10 +9153,10 @@ for(const i of d.issues){
 const col=stateColors[i.state]||'#c8d8e8';
 const det=i.detail?` <span style="color:#607080;font-size:10px">— ${esc(i.detail.substring(0,60))}</span>`:'';
 const ts=fmtTime(i.last_seen);
-fh+=`<div class="modal-finding SAFE" style="margin-bottom:3px;padding:4px 8px;display:flex;align-items:center;gap:8px"><a href="https://github.com/aethersdr/AetherSDR/issues/${i.number}" target="_blank" style="color:#5de3ff;text-decoration:none;min-width:40px">#${i.number}</a><span style="color:${col};font-weight:bold;min-width:70px">${i.state}</span><span style="color:#8090a0;font-size:10px;min-width:90px">${esc(i.last_action||'')}</span>${det}<span style="color:#505060;font-size:9px;margin-left:auto">${ts}</span></div>`}}
+fh+=`<div class="modal-finding SAFE" style="margin-bottom:3px;padding:4px 8px;display:flex;align-items:center;gap:8px"><a href="https://github.com/aethersdr/AetherSDR/issues/${esc(i.number)}" target="_blank" style="color:#5de3ff;text-decoration:none;min-width:40px">#${esc(i.number)}</a><span style="color:${col};font-weight:bold;min-width:70px">${esc(i.state)}</span><span style="color:#8090a0;font-size:10px;min-width:90px">${esc(i.last_action||'')}</span>${det}<span style="color:#505060;font-size:9px;margin-left:auto">${ts}</span></div>`}}
 if(d.discussions&&d.discussions.length>0){
 fh+='<p style="color:#607080;margin-bottom:6px;margin-top:12px;font-weight:bold">Discussions responded to:</p>';
-for(const disc of d.discussions)fh+=`<div class="modal-finding SAFE" style="margin-bottom:3px;padding:4px 8px"><a href="https://github.com/aethersdr/AetherSDR/discussions/${disc.number}" target="_blank" style="color:#5de3ff;text-decoration:none">#${disc.number}</a> ${esc(disc.title)} <span style="color:#607080;font-size:10px">${esc(disc.category)} · ${disc.comments} comments</span></div>`}
+for(const disc of d.discussions)fh+=`<div class="modal-finding SAFE" style="margin-bottom:3px;padding:4px 8px"><a href="https://github.com/aethersdr/AetherSDR/discussions/${esc(disc.number)}" target="_blank" style="color:#5de3ff;text-decoration:none">#${esc(disc.number)}</a> ${esc(disc.title)} <span style="color:#607080;font-size:10px">${esc(disc.category)} · ${esc(disc.comments)} comments</span></div>`}
 document.getElementById('r9-pr-list').innerHTML=fh;
 }).catch(()=>{document.getElementById('r9-pr-list').innerHTML='<p style="color:#604040">Failed to load PR data.</p>'})}
 function showValidation(){
@@ -9175,7 +9176,7 @@ for(const v of d.runs){
 const isFail=v.result==='FAILED';
 const sev=isFail?'HIGH':'SAFE';
 fh+=`<div class="modal-finding ${sev}" style="margin-bottom:6px">`;
-fh+=`<span class="sev ${sev}">${v.result}</span> ${esc(v.run_time)} — ${v.files_count} files`;
+fh+=`<span class="sev ${sev}">${esc(v.result)}</span> ${esc(v.run_time)} — ${esc(v.files_count)} files`;
 if(isFail&&v.blocked_reasons.length>0){
 fh+=`<div style="margin-top:4px">`;
 for(const reason of v.blocked_reasons){
@@ -9261,7 +9262,7 @@ h+=`<div class="modal-finding ${sev}" style="margin-bottom:8px">`+
    (g.suggested_action?`<div style="color:#8598b4;font-size:11px;margin-top:4px">&rarr; ${esc(g.suggested_action)}</div>`:'')+
    `</div>`;
 }
-h+=`<div class="detail" style="margin-top:6px;color:#5f708a">AI-generated over the agent-runs log stream${s.console?` &middot; <a href="${s.console}" target="_blank" style="color:#5de3ff;text-decoration:none">view in Galileo &#x2197;</a>`:''}</div>`;
+h+=`<div class="detail" style="margin-top:6px;color:#5f708a">AI-generated over the agent-runs log stream${safeUrl(s.console)?` &middot; <a href="${safeUrl(s.console)}" target="_blank" style="color:#5de3ff;text-decoration:none">view in Galileo &#x2197;</a>`:''}</div>`;
 // Gated feedback loop status: warning/error signals are distilled into a
 // PROPOSED operating-notes file; nothing reaches the agent until it's promoted.
 const on=s.operating_notes;
@@ -9306,12 +9307,12 @@ fh+='<div style="border-top:1px solid var(--line);margin-top:12px;padding-top:10
 fh+='<div style="font-size:12px;font-weight:600;color:#8598b4;letter-spacing:.3px;margin-bottom:6px">RECENT RUNS &middot; Galileo traces</div>';
 for(const e of runs){
 const ok=e.status==='ok';
-const walk=e.trace_id?` onclick="window.open('/agent-walk?trace='+encodeURIComponent('${e.trace_id}'),'_blank')" style="cursor:pointer"`:'';
+const walk=e.trace_id?` data-trace="${esc(e.trace_id)}" onclick="openWalk(this)" style="cursor:pointer"`:'';
 fh+=`<div class="modal-finding ${ok?'SAFE':'HIGH'}"${walk} title="${e.trace_id?'Open in Agent Walk':''}" >`+
 `<span class="sev ${ok?'SAFE':'HIGH'}">${ok?'&#9679; OK':'&#10008; FAIL'}</span> `+
 `<span class="tool-name">${flabel[e.flow]||esc(e.flow||'')}</span>${e.ref?' #'+esc(String(e.ref)):''} `+
 `<span style="color:#5f708a;font-size:10px">${fmtTime(e.ts)}</span>`+
-`${e.galileo_trace_url?` <a href="${e.galileo_trace_url}" target="_blank" onclick="event.stopPropagation()" style="color:#5de3ff;text-decoration:none;font-size:10px">Galileo &#x2197;</a>`:''}</div>`;
+`${safeUrl(e.galileo_trace_url)?` <a href="${safeUrl(e.galileo_trace_url)}" target="_blank" onclick="event.stopPropagation()" style="color:#5de3ff;text-decoration:none;font-size:10px">Galileo &#x2197;</a>`:''}</div>`;
 }
 fh+='</div>';
 }
@@ -9354,7 +9355,7 @@ h+=`<div style="display:flex;align-items:center;gap:8px;padding:4px 2px;border-b
 `<span style="color:#c4d4e8;width:150px;flex:0 0 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(w.name)}</span>`+
 `<span style="flex:1;color:#8598b4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(w.title||w.branch)}</span>`+
 `<span style="color:#5f708a;font-size:10px;flex:0 0 auto">${fmtTime(w.created_at)}</span>`+
-`<a href="${w.url}" target="_blank" style="color:#5de3ff;text-decoration:none;font-size:10px;flex:0 0 auto">view &#x2197;</a></div>`;
+`<a href="${safeUrl(w.url)}" target="_blank" style="color:#5de3ff;text-decoration:none;font-size:10px;flex:0 0 auto">view &#x2197;</a></div>`;
 }
 }
 h+='</div>';
@@ -10546,7 +10547,7 @@ function rebuild3DGraph(data) {
   if (!_3d.graph) {
     _3d.graph = ForceGraph3D({ controlType: 'orbit' })(container)
       .backgroundColor('#08081a')
-      .nodeLabel(n => `${n.label}\n${n.file || ''}${n.line ? ':' + n.line : ''}\ndegree ${n.degree}`)
+      .nodeLabel(n => `${escapeHtml(n.label)}\n${escapeHtml(n.file || '')}${n.line ? ':' + escapeHtml(n.line) : ''}\ndegree ${escapeHtml(n.degree)}`)
       // Two visual cues for "this node is not adjacent to your
       // selection": dim color + shrunken size. Per-node opacity in
       // 3d-force-graph requires a custom nodeThreeObject + a stable
@@ -10653,8 +10654,8 @@ function select3DNode(n) {
   el.innerHTML = `
     <div class="field"><div class="k">name</div><div class="v">${escapeHtml(n.label || '')}</div></div>
     <div class="field"><div class="k">kind</div><div class="v">${escapeHtml(n.kind || '')}</div></div>
-    <div class="field"><div class="k">file</div><div class="v">${escapeHtml(n.file || '?')}${n.line ? ':' + n.line : ''}</div></div>
-    <div class="field"><div class="k">degree</div><div class="v">${n.degree}</div></div>
+    <div class="field"><div class="k">file</div><div class="v">${escapeHtml(n.file || '?')}${n.line ? ':' + escapeHtml(n.line) : ''}</div></div>
+    <div class="field"><div class="k">degree</div><div class="v">${escapeHtml(n.degree)}</div></div>
     <div class="field"><div class="k">community</div><div class="v"><span class="community-swatch" style="background:${communityColor(n.community || 0)}"></span>${escapeHtml(n.community_label || '?')}</div></div>
   `;
 }
@@ -10709,7 +10710,7 @@ function renderBridgeList(bridges) {
   el.innerHTML = bridges.map(b => {
     const pct = ((b.betweenness / maxScore) * 100).toFixed(0);
     const score = (b.betweenness * 1000).toFixed(2);
-    return `<div class="bridge-row" data-node="${b.id}" title="${escapeHtml(b.qualified_name)} · ${escapeHtml(b.file)}:${b.line} · degree ${b.degree}">
+    return `<div class="bridge-row" data-node="${escapeHtml(b.id)}" title="${escapeHtml(b.qualified_name)} · ${escapeHtml(b.file)}:${escapeHtml(b.line)} · degree ${escapeHtml(b.degree)}">
       <span class="bscore">${score}</span>
       <span class="bname">${escapeHtml(b.name)}</span>
       <span class="bscope">${escapeHtml(b.community_label || '')}</span>
@@ -11630,8 +11631,10 @@ let _playTimers=[],_progressInterval=null,_isPlaying=false,_speed=4,_replayStart
 let _stepIdx=-1;
 let _tokenTimeline=[],_tokenTotal=null,_tokenByTime={};
 
-function esc(s){return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}
-function fmtTime(s){if(!s)return '';const dt=new Date(s);if(isNaN(dt))return s;const hms=dt.toLocaleTimeString('en-US',{hour12:false,hour:'2-digit',minute:'2-digit',second:'2-digit'});const ms=String(dt.getMilliseconds()).padStart(3,'0');return `${hms}.${ms}`}
+function esc(s){return String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';')}
+function safeUrl(u){return String(u??'').startsWith('https://')?esc(u):''}
+function typeClass(e){return 'color-'+String(e.type||'OTHER').replace(/[^A-Za-z0-9_-]/g,'')}
+function fmtTime(s){if(!s)return '';const dt=new Date(s);if(isNaN(dt))return '';const hms=dt.toLocaleTimeString('en-US',{hour12:false,hour:'2-digit',minute:'2-digit',second:'2-digit'});const ms=String(dt.getMilliseconds()).padStart(3,'0');return `${hms}.${ms}`}
 function fmtDuration(ms){if(ms<1000)return `${ms}ms`;if(ms<60000)return `${(ms/1000).toFixed(2)}s`;return `${Math.floor(ms/60000)}m${Math.floor((ms%60000)/1000)}s`}
 
 function loadRecentTraces(){
@@ -11725,7 +11728,7 @@ function renderSwimlane(){
     else{yCenter=TOP_PAD+(stage-1)*LANE_HEIGHT+LANE_HEIGHT/2}
     if(stage===0)continue;  // hide uncategorized for the demo cleanliness; can toggle on
     const xCenter=x(e.time);
-    const colorCls='color-'+(e.type||'OTHER');
+    const colorCls=typeClass(e);
     // Failure / blocked markers — surface them as pulsing red dots so
     // validation rejections, blocked tool calls, and orchestrator
     // failures are visible at a glance, regardless of which stage they
@@ -11744,7 +11747,7 @@ function renderSwimlane(){
       : '';
     svg+=`<circle class="${dotCls}" data-i="${i}" cx="${xCenter}" cy="${yCenter}" r="${radius}"><title>${esc(e.type)} · ${esc(e.binary)} · ${esc((e.args||'').substring(0,80))}${esc(titleExtra)}</title></circle>`;
     if(e.blast_radius){
-      const rs=e.blast_radius.risk_score||0;
+      const rs=Number(e.blast_radius.risk_score)||0;
       // Thresholds match the hook's MIN_RISK_SCORE (0.005) and the
       // dashboard's "yellow vs red" mental model.
       const fill = rs>=0.5 ? '#ff4444' : rs>=0.05 ? '#ffaa00' : '#88ddaa';
@@ -11755,7 +11758,7 @@ function renderSwimlane(){
       // which made the click pass through to whichever dot happened to
       // be on top in a busy lane). Black rim ensures it pops against
       // the TOOL pink even when colors are close.
-      blastOverlays+=`<circle class="event-dot blast-dot color-GUARD" data-i="${i}" cx="${xCenter}" cy="${yCenter}" r="4" style="fill:${fill};stroke:#0a0a1a;stroke-width:1.2"><title>Blast risk ${rs} (${e.blast_radius.high_risk_count} high-risk symbols) — click for details</title></circle>`;
+      blastOverlays+=`<circle class="event-dot blast-dot color-GUARD" data-i="${i}" cx="${xCenter}" cy="${yCenter}" r="4" style="fill:${fill};stroke:#0a0a1a;stroke-width:1.2"><title>Blast risk ${rs} (${esc(e.blast_radius.high_risk_count)} high-risk symbols) — click for details</title></circle>`;
     }
   }
   // Append blast-radius overlays last so they stack ON TOP of the
@@ -11793,14 +11796,14 @@ function renderDetail(){
     const _mdl=_tk.model?(' \u00b7 '+esc(String(_tk.model).replace('claude-',''))):'';
     tokHtml='<div class="row"><div class="k">turn tokens</div>'+
       '<div class="v" title="Tokens + cost for the assistant turn that emitted this event (shared if the turn made several tool calls); priced per the model that turn used">'+
-      'in '+_tk.input.toLocaleString('en-US')+' \u00b7 out '+_tk.output.toLocaleString('en-US')+
-      ' \u00b7 cache '+(_tk.cache_read+_tk.cache_create).toLocaleString('en-US')+
-      ' \u00b7 <span style="color:#00ff88">$'+(_tk.cost||0).toFixed(4)+'</span>'+_mdl+'</div></div>';
+      'in '+Number(_tk.input).toLocaleString('en-US')+' \u00b7 out '+Number(_tk.output).toLocaleString('en-US')+
+      ' \u00b7 cache '+(Number(_tk.cache_read)+Number(_tk.cache_create)).toLocaleString('en-US')+
+      ' \u00b7 <span style="color:#00ff88">$'+Number(_tk.cost||0).toFixed(4)+'</span>'+_mdl+'</div></div>';
   }
   let blastHtml='';
   if(e.blast_radius){
     const b=e.blast_radius;
-    const rs=b.risk_score||0;
+    const rs=Number(b.risk_score)||0;
     const tier = rs>=0.5 ? 'HIGH' : rs>=0.05 ? 'MEDIUM' : 'low';
     const tierColor = rs>=0.5 ? '#ff4444' : rs>=0.05 ? '#ffaa00' : '#88ddaa';
     let topRows='';
@@ -11814,8 +11817,8 @@ function renderDetail(){
         // doesn't lose their current Agent Walk view.
         const focusUrl='/codegraph?focus='+encodeURIComponent(t.name);
         topRows+=`<div style="font-family:'SF Mono',monospace;font-size:10px;padding:1px 0">`+
-                 `<span style="color:#ffaa00">bw=${t.bw}</span> `+
-                 `<span style="color:#607080">d=${t.d}</span> `+
+                 `<span style="color:#ffaa00">bw=${esc(t.bw)}</span> `+
+                 `<span style="color:#607080">d=${esc(t.d)}</span> `+
                  `<a href="${focusUrl}" target="_blank" style="color:#88ccff;text-decoration:none;border-bottom:1px dotted #506070" `+
                  `onmouseover="this.style.color='#bbe0ff';this.style.borderBottomColor='#bbe0ff'" `+
                  `onmouseout="this.style.color='#88ccff';this.style.borderBottomColor='#506070'">`+
@@ -11886,7 +11889,7 @@ function logStreamRenderUpTo(idx){
     const cur=(i===idx)?' cur':'';
     const stage=e.stage||0;
     const srcCls=rowSourceClass(e);
-    const colorCls='color-'+(e.type||'OTHER');
+    const colorCls=typeClass(e);
     h+=`<div class="lrow ${srcCls}${cur}" data-i="${i}" onclick="logStreamSelect(${i})">`+
        `<span class="lt">${fmtTime(e.time)}</span>`+
        `<span class="lstage" style="color:#5de3ff">${stage||'·'}</span>`+
@@ -11911,7 +11914,7 @@ function logStreamAppend(idx){
   const e=_events[idx];
   const stage=e.stage||0;
   const srcCls=rowSourceClass(e);
-  const colorCls='color-'+(e.type||'OTHER');
+  const colorCls=typeClass(e);
   const div=document.createElement('div');
   div.className=`lrow ${srcCls} cur`;
   div.setAttribute('data-i',String(idx));
@@ -12336,7 +12339,8 @@ a.src{color:var(--accent);text-decoration:none}a.src:hover{color:var(--accent-br
 <div class="wrap" id="root"><div class="loading">Loading repo-context pack&hellip;</div></div>
 <script>
 const CAT_COLOR={buffer_ops:'#e85578',format:'#bd7c20',cmd_exec:'#e8506a',path_ops:'#2f96ea',alloc_free:'#a878e0',deserial:'#21a184',input_read:'#5de3ff'};
-function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}
+function esc(s){return String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';')}
+function safeUrl(u){return String(u??'').startsWith('https://')?esc(u):''}
 function shortsym(s){s=String(s||'');const p=s.split('::');return p[p.length-1]||s}
 fetch('/repo-context.json').then(r=>{if(!r.ok)throw 0;return r.json()}).then(render).catch(()=>{
   document.getElementById('root').innerHTML='<div class="empty">No repo-context pack available yet.<br><span style="font-size:11px">The Cartographer runs on the codegraph refresh cadence (nightly + on push).</span></div>';
@@ -12354,7 +12358,7 @@ function render(p){
     ['Tagged sites',l0.call_tag_count||0,''],
     ['Open CVEs',l0.open_cve_count||0,cveCls],
     ['Dependencies',l0.dependency_count||0,''],
-  ].map(([l,v,c])=>`<div class="kpi"><div class="l">${l}</div><div class="v ${c}">${v}</div></div>`).join('')+'</div>';
+  ].map(([l,v,c])=>`<div class="kpi"><div class="l">${l}</div><div class="v ${c}">${esc(v)}</div></div>`).join('')+'</div>';
   // L2 security overlay (lead with it — the point of the page)
   h+='<div class="panel"><h2>Security overlay</h2>';
   const cats=sec.categories||{};
@@ -12362,9 +12366,9 @@ function render(p){
   else{
     for(const [cat,d] of Object.entries(cats)){
       const col=CAT_COLOR[cat]||'#8598b4';
-      h+=`<details class="cat"${cat==='buffer_ops'||cat==='cmd_exec'?' open':''}><summary><span><span class="dot" style="background:${col}"></span>${esc(cat)}<span class="desc">${esc(d.desc||'')}</span></span><span class="pill" style="background:${col}22;color:${col}">${d.count} sites</span></summary><div class="body"><table><thead><tr><th>File:line</th><th>API</th><th>Enclosing function</th><th>betw.</th></tr></thead><tbody>`;
+      h+=`<details class="cat"${cat==='buffer_ops'||cat==='cmd_exec'?' open':''}><summary><span><span class="dot" style="background:${col}"></span>${esc(cat)}<span class="desc">${esc(d.desc||'')}</span></span><span class="pill" style="background:${col}22;color:${col}">${esc(d.count)} sites</span></summary><div class="body"><table><thead><tr><th>File:line</th><th>API</th><th>Enclosing function</th><th>betw.</th></tr></thead><tbody>`;
       for(const s of (d.top_sites||[])){
-        h+=`<tr><td class="mono">${esc(s.file)}:${s.line}</td><td class="mono" style="color:${col}">${esc(s.api)}</td><td class="mono">${esc(shortsym(s.function))}</td><td class="mono">${(s.betweenness||0).toFixed(3)}</td></tr>`;
+        h+=`<tr><td class="mono">${esc(s.file)}:${esc(s.line)}</td><td class="mono" style="color:${col}">${esc(s.api)}</td><td class="mono">${esc(shortsym(s.function))}</td><td class="mono">${(s.betweenness||0).toFixed(3)}</td></tr>`;
       }
       h+='</tbody></table></div></details>';
     }
@@ -12382,7 +12386,7 @@ function render(p){
   }
   // L1 subsystems
   h+='<div class="panel"><h2>Subsystem map</h2><table><thead><tr><th>Subsystem</th><th>Symbols</th><th>Key members</th><th>Concepts</th></tr></thead><tbody>';
-  for(const s of subs)h+=`<tr><td class="mono">${esc(s.label)}</td><td>${s.size}</td><td class="mono">${(s.key_symbols||[]).map(shortsym).map(esc).slice(0,4).join(', ')}</td><td>${(s.concepts||[]).map(esc).join(', ')||'&mdash;'}</td></tr>`;
+  for(const s of subs)h+=`<tr><td class="mono">${esc(s.label)}</td><td>${esc(s.size)}</td><td class="mono">${(s.key_symbols||[]).map(shortsym).map(esc).slice(0,4).join(', ')}</td><td>${(s.concepts||[]).map(esc).join(', ')||'&mdash;'}</td></tr>`;
   h+='</tbody></table></div>';
   // L3 key symbols
   h+='<div class="panel"><h2>Key symbols &middot; by betweenness</h2><table><thead><tr><th>Symbol</th><th>Location</th><th>Subsystem</th><th>betw.</th></tr></thead><tbody>';
@@ -12582,7 +12586,34 @@ def _strip_tracking(path):
     return base + ('?' + '&'.join(keep) if keep else '')
 
 
+def row_limit(params, default, top):
+    """The "limit" of a query, between 1 and top."""
+    return max(1, min(int(params.get('limit', [default])[0]), top))
+
+
+# GitHub sends webhooks of up to 25 MB.
+MAX_BODY = 25 * 1024 * 1024
+
+
 class H(BaseHTTPRequestHandler):
+    timeout = 60   # seconds a client may stall
+
+    def _read_body(self):
+        """The request body, or None after an error was sent."""
+        length = self.headers.get('Content-Length') or '0'
+        status, body = 408, None
+        if not re.fullmatch(r'[0-9]{1,9}', length) or int(length) > MAX_BODY:
+            status = 413
+        else:
+            try:
+                body = self.rfile.read(int(length))
+            except TimeoutError:
+                pass
+        if body is None:
+            self.close_connection = True
+            self.send_response(status); self.end_headers()
+        return body
+
     def do_GET(self):
         clean = _strip_tracking(self.path)
         if clean is not None:
@@ -12676,6 +12707,9 @@ class H(BaseHTTPRequestHandler):
                     data = f.read()
                 self.send_response(200)
                 self.send_header('Content-Type', 'text/html; charset=utf-8')
+                # The file comes from the AetherSDR checkout: its script gets
+                # an origin of its own.
+                self.send_header('Content-Security-Policy', 'sandbox allow-scripts')
                 # Cache for the day; graphify writes a new file when
                 # the nightly job re-runs.
                 self.send_header('Cache-Control', 'public, max-age=300')
@@ -13236,8 +13270,7 @@ class H(BaseHTTPRequestHandler):
             try:
                 from urllib.parse import urlparse, parse_qs
                 qs = parse_qs(urlparse(self.path).query)
-                limit = int(qs.get('limit', ['20'])[0])
-                limit = max(1, min(100, limit))
+                limit = row_limit(qs, 20, 100)
                 conn = sqlite3.connect(CODEGRAPH_DB)
                 rows = conn.execute(
                     'SELECT id, qualified_name, name, kind, file_path, '
@@ -13532,7 +13565,7 @@ a{{color:#0a6aba}}
             try:
                 from urllib.parse import urlparse, parse_qs
                 params = parse_qs(urlparse(self.path).query)
-                limit = min(int(params.get('limit', ['200'])[0]), 5000)
+                limit = row_limit(params, 200, 5000)
                 conn = sqlite3.connect(EVENTS_DB)
                 rows = conn.execute(
                     'SELECT scan_time, file_path, rule_id, severity, title, description, location, remediation, source, ref FROM codeguard_findings ORDER BY id DESC LIMIT ?',
@@ -13691,10 +13724,10 @@ a{{color:#0a6aba}}
         elif self.path.startswith('/api/history'):
             from urllib.parse import urlparse, parse_qs
             params = parse_qs(urlparse(self.path).query)
-            limit = int(params.get('limit', ['1000'])[0])
+            limit = row_limit(params, 1000, 10000)
             source = params.get('source', [None])[0]
             event_type = params.get('type', [None])[0]
-            rows = db_query_events(limit=min(limit, 10000), source=source, event_type=event_type)
+            rows = db_query_events(limit=limit, source=source, event_type=event_type)
             self.send_response(200)
             self.send_header('Content-Type', 'application/json')
             self.send_header('Access-Control-Allow-Origin', '*')
@@ -13989,7 +14022,7 @@ a{{color:#0a6aba}}
             policy_filter = params.get('policy', [''])[0].strip()
             type_filter = params.get('type', [''])[0].strip()
             try:
-                limit = min(int(params.get('limit', ['100'])[0]), 1000)
+                limit = row_limit(params, 100, 1000)
             except ValueError:
                 limit = 100
             if not source:
@@ -14242,7 +14275,7 @@ a{{color:#0a6aba}}
             # webhook event type if available).
             from urllib.parse import urlparse, parse_qs
             params = parse_qs(urlparse(self.path).query)
-            limit = min(int(params.get('limit', ['25'])[0]), 100)
+            limit = row_limit(params, 25, 100)
             # ?include_skipped=1 keeps traces with no claude activity
             # in the result. Default hides them — skip-only traces
             # (dispatcher scanned, found nothing eligible, exited) have
@@ -14720,7 +14753,7 @@ a{{color:#0a6aba}}
             from urllib.parse import urlparse, parse_qs
             params = parse_qs(urlparse(self.path).query)
             issue_number = params.get('issue', [None])[0]
-            limit = min(int(params.get('limit', ['100'])[0]), 1000)
+            limit = row_limit(params, 100, 1000)
             try:
                 conn = sqlite3.connect(ISSUE_ACTIONS_DB)
                 if issue_number:
@@ -14793,15 +14826,14 @@ a{{color:#0a6aba}}
         elif self.path == '/api/ingest':
             # Accept events from PI and PIII
             import hmac, hashlib
-            content_length = int(self.headers.get('Content-Length', 0))
-            body = self.rfile.read(content_length)
-            # Validate HMAC. When a secret is configured a valid signature is
-            # required, same as /api/eval-ingest; every producer signs.
+            body = self._read_body()
+            if body is None:
+                return
+            # A valid signature is required; every producer signs.
             sig_header = self.headers.get('X-Ingest-Signature', '')
-            if WEBHOOK_SECRET:
-                expected = hmac.new(WEBHOOK_SECRET.encode(), body, hashlib.sha256).hexdigest()
-                if not sig_header or not hmac.compare_digest(sig_header, expected):
-                    self.send_response(401); self.end_headers(); self.wfile.write(b'Invalid signature'); return
+            expected = hmac.new(WEBHOOK_SECRET.encode(), body, hashlib.sha256).hexdigest()
+            if not WEBHOOK_SECRET or not hmac.compare_digest(sig_header.encode(), expected.encode()):
+                self.send_response(401); self.end_headers(); self.wfile.write(b'Invalid signature'); return
             try:
                 payload = json.loads(body)
                 events = payload.get('events', [])
@@ -14821,17 +14853,14 @@ a{{color:#0a6aba}}
             # we just persist the aggregate for the dashboard panel). HMAC like
             # /api/ingest. Fail-open: never let eval logging 500 a caller.
             import hmac, hashlib
-            content_length = int(self.headers.get('Content-Length', 0))
-            body = self.rfile.read(content_length)
+            body = self._read_body()
+            if body is None:
+                return
             sig_header = self.headers.get('X-Ingest-Signature', '')
-            # Strict: when a secret is configured, a valid signature is REQUIRED
-            # (an absent signature is rejected, unlike /api/ingest's looser check).
-            # The endpoint is reachable on 0.0.0.0:8080; the legit caller
-            # (galileo-log-run.py / run-eval.sh) always signs.
-            if WEBHOOK_SECRET:
-                expected = hmac.new(WEBHOOK_SECRET.encode(), body, hashlib.sha256).hexdigest()
-                if not sig_header or not hmac.compare_digest(sig_header, expected):
-                    self.send_response(401); self.end_headers(); self.wfile.write(b'Invalid signature'); return
+            # A valid signature is required; galileo-log-run.py and run-eval.sh sign.
+            expected = hmac.new(WEBHOOK_SECRET.encode(), body, hashlib.sha256).hexdigest()
+            if not WEBHOOK_SECRET or not hmac.compare_digest(sig_header.encode(), expected.encode()):
+                self.send_response(401); self.end_headers(); self.wfile.write(b'Invalid signature'); return
             try:
                 entry = json.loads(body)
                 kind = entry.get('kind', 'run')
@@ -14868,8 +14897,9 @@ a{{color:#0a6aba}}
                 return
             import hmac, hashlib, uuid
             global _last_webhook_trigger
-            content_length = int(self.headers.get('Content-Length', 0))
-            body = self.rfile.read(content_length)
+            body = self._read_body()
+            if body is None:
+                return
             # Validate signature
             sig_header = self.headers.get('X-Hub-Signature-256', '')
             if not sig_header.startswith('sha256='):
