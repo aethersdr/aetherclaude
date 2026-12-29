@@ -52,6 +52,7 @@
     "Bash(git push *)",
     "Bash(git * push *)",
     "Bash(*.credentials.json*)",
+    "Bash(*ac-sign-in*)",
     "Bash(*.github-app-key*)",
     "Bash(cat /Users/aetherclaude/.env)",
     "Bash(cat /Users/aetherclaude/.git-credentials)",
@@ -72,6 +73,8 @@
     "Read(//Users/aetherclaude/.ssh/**)",
     "Edit(//Users/aetherclaude/.env)",
     "Edit(//Users/aetherclaude/.claude/settings.json)",
+    "Read(//var/lib/ac-sign-in/**)",
+    "Edit(//var/lib/ac-sign-in/**)",
 
     "WebFetch",
     "WebSearch"
