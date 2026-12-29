@@ -56,6 +56,8 @@ put_on() {
     systemd-sysusers "$etc/sysusers.d/acorch.conf" || return 1
     [ "$(id -u "$account")" = "$(awk '{print $3}' "$src/acorch.sysusers")" ] || { say "$account has another number"; return 1; }
     own "$agent" "$account" || return 1
+    # Claude's service mounts the checkout inside this folder and has to get to it.
+    chmod 711 /srv/aetherclaude/workspace || return 1
     install -m 644 "$src/ac-orchestrator-files.service" "$units/" || return 1
     while read -r unit file; do
         install -D -m 644 "$src/$file" "$units/$unit.d/$name" || return 1
@@ -93,6 +95,7 @@ check() {
     for folder in "${folders[@]}"; do
         as_agent test -w "$folder" && no "$agent can write $folder"
     done
+    as_agent test -r /srv/aetherclaude/workspace/AetherSDR/.git/HEAD || no "$agent cannot read the checkout"
     for unit in ac-dashboard-files.service ac-orchestrator-files.service ac-dc-gateway.service ac-dashboard.service \
                 ac-github-control.socket ac-dispatch.socket ac-claude.socket; do
         systemctl is-active -q "$unit" || no "$unit is not active"
