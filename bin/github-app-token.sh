@@ -69,6 +69,8 @@ install_id = json.loads(opener.open(req, timeout=15).read())['id']
 _perms = {\"contents\": \"write\", \"issues\": \"write\", \"pull_requests\": \"write\", \"actions\": \"read\", \"metadata\": \"read\"}
 if sys.argv[1:] == ['--git-only']:
     _perms = {'contents': 'write', 'metadata': 'read'}
+if sys.argv[1:] == ['--read-only']:
+    _perms = {k: 'read' for k in _perms}
 _body = json.dumps({\"repositories\": [\"AetherSDR\"], \"permissions\": _perms}).encode()
 req2 = urllib.request.Request(f\"https://api.github.com/app/installations/{install_id}/access_tokens\",
     data=_body,
