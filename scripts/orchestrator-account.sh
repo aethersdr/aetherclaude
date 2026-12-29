@@ -95,7 +95,9 @@ check() {
     for folder in "${folders[@]}"; do
         as_agent test -w "$folder" && no "$agent can write $folder"
     done
-    as_agent test -r /srv/aetherclaude/workspace/AetherSDR/.git/HEAD || no "$agent cannot read the checkout"
+    # As Claude's service sees it (claude.conf).
+    as_agent -p BindReadOnlyPaths=/run/ac-orchestrator/agent-workspace:/srv/aetherclaude/workspace/AetherSDR \
+        test -r /srv/aetherclaude/workspace/AetherSDR/.git/HEAD || no "Claude's service cannot read the checkout"
     for unit in ac-dashboard-files.service ac-orchestrator-files.service ac-dc-gateway.service ac-dashboard.service \
                 ac-github-control.socket ac-dispatch.socket ac-claude.socket; do
         systemctl is-active -q "$unit" || no "$unit is not active"
