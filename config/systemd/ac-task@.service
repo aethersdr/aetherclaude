@@ -35,6 +35,10 @@ ProtectSystem=strict
 IPAddressDeny=any
 IPAddressAllow=localhost
 ReadWritePaths=/home/aetherclaude /srv/aetherclaude/data /srv/aetherclaude/logs /srv/aetherclaude/state /srv/aetherclaude/worktrees /srv/aetherclaude/workspace /run/aetherclaude
+# No job uses DefenseClaw's folder or Claude's sign-in, or sees other processes.
+ReadOnlyPaths=-/home/aetherclaude/.connector-state
+InaccessiblePaths=-/home/aetherclaude/.connector-state/.defenseclaw -/var/lib/ac-sign-in
+PrivatePIDs=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
