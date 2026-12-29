@@ -224,8 +224,8 @@ and both choices.
 
 What a PR is for and what each reviewer asked for are summarized by a small local
 model (`qwen3.5:9b`; install it with `ollama pull qwen3.5:9b`). The dashboard makes
-the summaries in the background while no debug build runs, and keeps each until its
-text changes. They are only shown, never used in a review. Until there is one, the
+the summaries in the background while at least 24 GB of memory is available, and
+keeps each until its text changes. They are only shown, never used in a review. Until there is one, the
 console shows the start of the author's description.
 
 Every step is recorded: the run in the Agent Walk like any other, what passkeys

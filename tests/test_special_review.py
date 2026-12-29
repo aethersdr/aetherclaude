@@ -519,18 +519,18 @@ class Console(unittest.TestCase):
         self.assertEqual(jobs['@a'][2], '[CHANGES_REQUESTED]\none\n\n[comment on b.cpp]\ntwo')
         self.assertNotIn('two', jobs['@b'][2])
 
-    def test_summaries_are_made_once_and_only_on_a_quiet_host(self):
+    def test_summaries_are_made_once_and_only_with_room(self):
         dash, made = self.dash, []
         node = json.loads(json.dumps(self.NODE))
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(dash, 'SUMMARY_FILE', tmp + '/s.json'), \
              mock.patch.object(dash, '_open_prs', lambda q: [node]), mock.patch.object(dash, '_ollama') as model, \
-             mock.patch.object(dash, '_log_exc'), mock.patch.object(dash, 'host_is_quiet', return_value=False) as quiet, \
+             mock.patch.object(dash, '_log_exc'), mock.patch.object(dash, 'host_has_room', return_value=False) as room, \
              mock.patch.object(dash, 'summarize', side_effect=lambda job: made.append(job[2]) or f'text {len(made)}') as summarize:
             def stored():
                 return dash.pr_summary(dash._json_file(tmp + '/s.json').get('7', {}))
             self.assertFalse(dash.update_summaries())
             self.assertEqual((made, model.call_count), ([], 0))
-            quiet.return_value = True
+            room.return_value = True
             self.assertTrue(dash.update_summaries())
             self.assertEqual(stored(), {'intent': 'text 1', 'asked': {'a': 'text 2', 'b': 'text 3'}})
             self.assertEqual(model.call_args[0][1]['keep_alive'], 0)   # unloaded afterwards
@@ -543,6 +543,11 @@ class Console(unittest.TestCase):
             node['number'] = 8
             dash.update_summaries()
             self.assertEqual(list(dash._json_file(tmp + '/s.json')), ['8'])
+
+    def test_room_for_the_model(self):
+        for free, want in ((25, True), (23, False)):
+            with mock.patch('builtins.open', mock.mock_open(read_data=f'MemTotal: 1 kB\nMemAvailable:   {free * 1024 * 1024} kB\n')):
+                self.assertIs(self.dash.host_has_room(), want)
 
     def test_what_the_model_returns(self):
         def reply(text, why='stop'):
