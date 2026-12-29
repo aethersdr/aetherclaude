@@ -15,8 +15,12 @@ an AI agent that has code-writing capabilities.
 AI agent to execute unintended actions — credential exfiltration, supply chain
 poisoning, code injection, or infrastructure compromise.
 
-**Risk acceptance:** Human review is required for every PR before merge.
-The agent proposes, the maintainer decides. No autonomous merge.
+**Risk acceptance:** The agent never approves or merges by itself. Its own PRs
+need a human review. For anyone else's PR, a maintainer can start a special
+review with a passkey, and that counts as the human review: the passkey covers
+one PR, commit, model and effort, and Claude's verdict then approves the PR or
+requests changes. Dismissing other people's change requests and auto-merge are
+separate choices, off unless the maintainer switches them on for that review.
 
 ---
 

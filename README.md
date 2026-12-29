@@ -211,10 +211,12 @@ The admin console at `/admin` opens only after signing in with an approved
 passkey; a sign-in lasts 12 hours, or until the dashboard restarts. It lists AetherSDR's open PRs and starts special
 reviews with the same passkeys. A special review ends in an approval or a change
 request, posted by the `AetherClaude` account; see `bin/post_review.py`. An
-approval also dismisses every other change request, resolves open threads and
-if switched on for the review, arms auto-merge, or merges at once if every
-required check has already passed, even when an optional one failed. Each passkey approval covers one PR,
-commit, model, effort and auto-merge choice.
+approval also resolves open threads. Two choices are off unless switched on for
+the review. One dismisses other people's change requests; without it, a clean
+review of a PR with such a request is only a comment. The other arms auto-merge,
+or merges at once if every required check has already passed, even when an
+optional one failed. Each passkey approval covers one PR, commit, model, effort
+and both choices.
 Every step is recorded: the run in the Agent Walk like any other, what passkeys
 were used for in `/var/log/ac-dispatch/passkey.jsonl`, and what was done on GitHub
 in `/var/lib/ac-review-post/audit.jsonl`. The console's audit log shows both files.

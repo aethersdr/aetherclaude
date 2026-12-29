@@ -4612,7 +4612,7 @@ def special_review_state(number, now=None):
     asked = _asked_review(number)
     if not asked:
         return None
-    out = {k: asked.get(k) for k in ('sha', 'model', 'effort', 'merge', 'at', 'trace_id')}
+    out = {k: asked.get(k) for k in ('sha', 'model', 'effort', 'merge', 'dismiss', 'at', 'trace_id')}
     result, failed = _json_file(f'{REVIEW_RESULTS}/{number}.json'), _json_file(base + '.failed.json')
     if result.get('id') == asked['id']:
         return {**out, 'state': result['state'], 'message': result['message'], 'url': result.get('url')}
@@ -4651,7 +4651,7 @@ def audit_text(d):
     action, key, pr = d.get('action'), f"{d.get('key')}{' (' + str(d['name']) + ')' if d.get('name') else ''}", f"PR #{d.get('pr')} at {str(d.get('sha'))[:10]}"
     if action == 'review':
         return (f"Passkey {key} approved a special review of {pr} ({d.get('model')}, {d.get('effort')}, "
-                f"auto-merge {'on' if d.get('merge') else 'off'})")
+                f"auto-merge {'on' if d.get('merge') else 'off'}, dismissing change requests {'on' if d.get('dismiss') else 'off'})")
     if action == 'verdict':
         items = d.get('items') or []
         return (f"Verdict on {pr}: {len(d.get('blockers') or [])} blocker(s), "
@@ -4773,7 +4773,7 @@ def _record_special_review(request, payload):
     os.makedirs(folder, mode=0o755, exist_ok=True)
     os.chmod(folder, 0o755)
     trace_id = str(uuid.uuid4())
-    asked = {**{k: asked[k] for k in ('pr', 'sha', 'model', 'effort', 'merge')},
+    asked = {**{k: asked[k] for k in ('pr', 'sha', 'model', 'effort', 'merge')}, 'dismiss': asked.get('dismiss', False),
              'id': hashlib.sha256(payload.encode()).hexdigest()[:16], 'at': int(time.time()), 'trace_id': trace_id}
     # The run starts on trace-id, so that one goes last.
     for path, text in ((f'{folder}/{number}.json', json.dumps(asked)),
@@ -4785,7 +4785,7 @@ def _record_special_review(request, payload):
     with lock:
         append_event({'time': now_utc_iso(), 'type': 'WEBHOOK', 'uid': 0, 'binary': 'trigger',
                       'args': f"Special review of PR #{number} started from the admin console ({asked['model']}, {asked['effort']}, "
-                              f"auto-merge {'on' if asked['merge'] else 'off'})",
+                              f"auto-merge {'on' if asked['merge'] else 'off'}, dismissing change requests {'on' if asked['dismiss'] else 'off'})",
                       'policy': '', 'is_agent': True, 'source': 'webhook', 'trace_id': trace_id})
 
 

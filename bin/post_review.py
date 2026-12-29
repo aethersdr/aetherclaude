@@ -172,16 +172,24 @@ def post(gql, grant, verdict, now, claim):
     approve = not verdict['blockers'] and all(i['resolved'] is True for i in verdict['items'])
     if approve and any(i['id'] not in judged for i in current):
         raise Stop('A new change request or thread arrived during the review. Start it again.')
+    # Someone else's change request is only overruled if the maintainer chose that.
+    standing = sorted({i['by'] for i in current if i['kind'] == 'review' and i['by'] != REVIEWER})
+    comment = approve and bool(standing) and grant.get('dismiss') is not True
     body = verdict['body']
     if verdict['items']:
         body += '\n\n### Earlier change requests and open threads\n\n' + item_lines(verdict['items'])
+    if comment:
+        body += ('\n\nThis review found nothing left to fix. It is a comment, not an approval, because the change request of '
+                 + ', '.join(standing) + ' still stands.')
     body += '\n\n<sub>Special review of ' + grant['sha'][:10] + ', started by a maintainer.</sub>'
     if SECRET.search(body) or len(body) > MAX_BODY:
         raise Stop('The review text is too long or contains a credential.')
     claim()
     review = gql('''mutation($p:ID!,$c:GitObjectID!,$b:String!,$e:PullRequestReviewEvent!){addPullRequestReview(
 input:{pullRequestId:$p,commitOID:$c,body:$b,event:$e}){pullRequestReview{url}}}''', p=pr['id'], c=grant['sha'], b=body,
-                 e='APPROVE' if approve else 'REQUEST_CHANGES')['addPullRequestReview']['pullRequestReview']
+                 e='COMMENT' if comment else 'APPROVE' if approve else 'REQUEST_CHANGES')['addPullRequestReview']['pullRequestReview']
+    if comment:
+        return 'commented', f"Nothing left to fix, but not approved: the change request of {', '.join(standing)} still stands.", review['url']
     if not approve:
         return 'changes_requested', 'Changes requested.', review['url']
     try:

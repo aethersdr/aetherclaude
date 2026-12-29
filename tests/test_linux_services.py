@@ -260,7 +260,7 @@ class Passkeys(unittest.TestCase):
         self.assertEqual(self.triage(), 'queued')
         self.assertIn('(no name)', self.host(dispatch.list_passkeys))
 
-    REVIEW = {'pr': 42, 'sha': 'a' * 40, 'model': 'claude-opus-5-6', 'effort': 'high', 'merge': True}
+    REVIEW = {'pr': 42, 'sha': 'a' * 40, 'model': 'claude-opus-5-6', 'effort': 'high', 'merge': True, 'dismiss': False}
 
     def review(self, asked=None, signed=None, **kw):
         """Ask for one review with a passkey response made for another one, or the same."""
@@ -277,7 +277,7 @@ class Passkeys(unittest.TestCase):
             self.enroll()
             self.assertEqual(self.review(), 'no-token')
             token.write_text('x')
-            for other in ({'pr': 43}, {'sha': 'b' * 40}, {'model': 'claude-fable-5-2'}, {'effort': 'low'}, {'merge': False}):
+            for other in ({'pr': 43}, {'sha': 'b' * 40}, {'model': 'claude-fable-5-2'}, {'effort': 'low'}, {'merge': False}, {'dismiss': True}):
                 self.assertEqual(self.review({**self.REVIEW, **other}, signed=self.REVIEW), 'refused')
             self.assertEqual(self.started, [])
             self.assertEqual(self.review(), 'queued')
@@ -341,9 +341,11 @@ class Passkeys(unittest.TestCase):
         self.assertFalse((self.dir / 'reviews/42.json').exists())
 
     def test_review_requests_are_checked(self):
-        for bad in ({'pr': 0}, {'pr': '42'}, {'pr': True}, {'sha': 'main'}, {'model': 'claude-sonnet-5-6'}, {'effort': 'huge'}, {'merge': 1}, {'merge': None}):
+        for bad in ({'pr': 0}, {'pr': '42'}, {'pr': True}, {'sha': 'main'}, {'model': 'claude-sonnet-5-6'}, {'effort': 'huge'}, {'merge': 1}, {'merge': None}, {'dismiss': 1}, {'dismiss': None}):
             with self.assertRaises(ValueError):
                 dispatch.review_request(dispatch.encode(json.dumps({**self.REVIEW, **bad}).encode()))
+        older = {k: v for k, v in self.REVIEW.items() if k != 'dismiss'}
+        self.assertIs(dispatch.review_request(dispatch.encode(json.dumps(older).encode()))['dismiss'], False)
         self.assertEqual(dispatch.unit_for('post-review-42'), 'ac-review-post@42.service')
         with self.assertRaises(ValueError):
             dispatch.handle('post-review-42', 0, 'acdash')
