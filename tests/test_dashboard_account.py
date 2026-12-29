@@ -32,7 +32,7 @@ class Unit(unittest.TestCase):
         self.assertIn('ProtectHome=tmpfs\n', UNIT)
         shown = re.findall(r'^Bind(?:ReadOnly)?Paths=(?:[^:\n]+:)?(/home/\S+)$', UNIT, re.M)
         self.assertEqual(sorted(p.removeprefix('/home/aetherclaude/') for p in shown),
-                         ['.claude/projects', '.claude/projects-archive', '.claude/settings.json', '.defenseclaw',
+                         ['.claude/projects', '.claude/projects-archive', '.defenseclaw',
                           '.local', '.splunk', 'bin', 'config', 'skills'])
 
     def test_every_view_is_mounted_and_used(self):

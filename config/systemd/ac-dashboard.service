@@ -36,7 +36,6 @@ BindPaths=/run/ac-dashboard/graph:/srv/aetherclaude/graph
 BindPaths=/run/ac-dashboard/projects:/home/aetherclaude/.claude/projects
 BindPaths=/run/ac-dashboard/projects-archive:/home/aetherclaude/.claude/projects-archive
 BindPaths=/run/ac-dashboard/splunk:/home/aetherclaude/.splunk
-BindReadOnlyPaths=/run/ac-dashboard/settings.json:/home/aetherclaude/.claude/settings.json
 BindReadOnlyPaths=/run/ac-dashboard/defenseclaw:/home/aetherclaude/.defenseclaw
 BindReadOnlyPaths=/run/ac-dashboard/workspace:/srv/aetherclaude/workspace/AetherSDR
 # The scripts in bin read ../config.

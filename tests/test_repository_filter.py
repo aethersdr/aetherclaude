@@ -23,7 +23,7 @@ class RepositoryFilter(unittest.TestCase):
         handler.headers = {'Content-Length': str(len(body)), 'X-GitHub-Event': 'workflow_job',
                            'X-Hub-Signature-256': 'sha256=' + hmac.digest(key, body, 'sha256').hex()}
         handler.send_response = handler.send_error = Mock()
-        handler.end_headers = Mock()
+        handler.end_headers = handler.connection = Mock()
         with patch.object(td, 'WEBHOOK_SECRET', 'test'), patch.object(td, 'SHADOW', shadow, create=True), \
                 patch.object(td, 'active_jobs_webhook') as record:
             handler.do_POST()

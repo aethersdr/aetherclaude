@@ -6,7 +6,8 @@
 # that has (config/orchestrator-account). On disk every file keeps that owner,
 # whichever of the two wrote it. Links in these folders are not followed: the dashboard publishes
 # some of the files, and the agent can write them. ac-dashboard.service binds these views to the usual paths and shows
-# nothing else of the agent's home.
+# nothing else of the agent's home. Only folders: a file that its program
+# replaces is gone from its view.
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/ac-host.sh"
 
@@ -20,7 +21,7 @@ down() {
 view() {  # view NAME SOURCE rw|ro [OWNER]
     local owner=${4:-aetherclaude} map
     map="u:$(id -u "$owner"):$(id -u "$account"):1 g:$(id -g "$owner"):$(id -g "$account"):1"
-    if [ -d "$2" ]; then mkdir -p "$views/$1"; else touch "$views/$1"; fi
+    mkdir -p "$views/$1"
     mount --bind -o "X-mount.idmap=$map,nosymfollow,$3" "$2" "$views/$1"
 }
 
@@ -35,7 +36,6 @@ view run "$AC_RUN" rw
 view projects "$claude/projects" rw
 view projects-archive "$claude/projects-archive" rw
 view splunk "$AC_HOME/.splunk" rw
-view settings.json "$claude/settings.json" ro
 view defenseclaw "$AC_HOME/.connector-state/.defenseclaw" ro
 view workspace "$AC_WORKSPACE" ro "$(stat -c %U "$AC_WORKSPACE")"
 view graph "$AC_GRAPH" rw
