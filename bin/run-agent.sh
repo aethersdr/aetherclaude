@@ -1420,7 +1420,7 @@ security_audit_block() {
 }
 
 # Write a PR checkout's diff against its merge base with main to OUT (-U0;
-# empty when there is no base). Hunk headers keep git's enclosing-definition
+# empty when there is no base), whatever the PR's own .gitattributes say. Hunk headers keep git's enclosing-definition
 # text, which codegraph_pr.py uses to place a hunk on a method.
 pr_diff_to_file() {
     local wt="$1" out="$2" mb
@@ -1428,7 +1428,7 @@ pr_diff_to_file() {
     git -C "$WORKSPACE" fetch -q --no-write-fetch-head origin main 2>/dev/null || true
     mb=$(git -C "$wt" merge-base origin/main HEAD 2>/dev/null) || return 0
     [ -n "$mb" ] || return 0
-    git -C "$wt" diff -U0 "$mb" HEAD > "$out" 2>/dev/null || : > "$out"
+    git -C "$wt" diff -U0 --text --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ "$mb" HEAD > "$out" 2>/dev/null || : > "$out"
 }
 
 # Blast radius of a PR diff on the code graph (bin/codegraph-pr-risk.py).
@@ -1476,10 +1476,13 @@ review_single_pr() {
     # per-file `patch` with @@ headers, which is what the review needs to
     # locate each finding by file:line.
     local pr_files_json
-    pr_files_json=$(github_api GET "/repos/${REPO}/pulls/${pr_number}/files?per_page=50" "$token")
+    pr_files_json=$(github_api GET "/repos/${REPO}/pulls/${pr_number}/files?per_page=100" "$token")
 
     local pr_files
-    pr_files=$(printf '%s' "$pr_files_json" | jq -r '.[].filename' 2>/dev/null | head -30)
+    pr_files=$(printf '%s' "$pr_files_json" | jq -r '
+        (.[:60][] | .filename + (if .previous_filename then " (moved from \(.previous_filename))" else "" end)),
+        (if length > 60 then "(the first 60 of \(if length == 100 then "100 or more" else length end) files; list_pr_files has the rest)" else empty end)
+    ' 2>/dev/null)
 
     # Reassemble a unified diff from the per-file patches. Budgeted by line
     # count rather than per file so one huge file can't crowd out the rest,
@@ -1489,7 +1492,7 @@ review_single_pr() {
     pr_diff=$(printf '%s' "$pr_files_json" | jq -r '
         .[] | "--- a/\(.filename)\n+++ b/\(.filename)\n" +
               (if .patch then .patch
-               else "(no patch: binary, renamed, or too large — \(.changes) changes)" end)
+               else "(GitHub shows no patch: \(.changes) changes. Read the file in the PR head checkout, or use git diff --text)" end)
     ' 2>/dev/null | head -1200)
     if [ "$(printf '%s' "$pr_diff" | wc -l)" -ge 1200 ]; then
         pr_diff="${pr_diff}

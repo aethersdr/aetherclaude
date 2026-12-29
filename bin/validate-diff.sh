@@ -35,15 +35,29 @@ log() {
 
 ERRORS=0
 
-# Get list of changed files
-CHANGED_FILES=$(git diff --name-only main 2>/dev/null)
+# The files as they are, whatever the change's own .gitattributes say. A moved
+# file counts under its old name and its new one.
+WHOLE_DIFF=(--text --no-ext-diff --no-textconv --no-renames)
+# Lines may hold any bytes; grep must not take them for a binary file.
+bgrep() { LC_ALL=C grep -a "$@"; }
 
-if [ -z "$CHANGED_FILES" ]; then
+# Get list of changed files
+CHANGED_LIST=$(mktemp)
+trap 'rm -f "$CHANGED_LIST"' EXIT
+if ! git diff --name-only --no-renames -z main > "$CHANGED_LIST" 2>/dev/null \
+   || ! DIFF_CONTENT=$(git diff "${WHOLE_DIFF[@]}" main 2>/dev/null | tr -d '\0'); then
+    log "BLOCKED: the change could not be read"
+    exit 1
+fi
+CHANGED_FILES=()
+while IFS= read -r -d '' file; do CHANGED_FILES+=("$file"); done < "$CHANGED_LIST"
+
+if [ "${#CHANGED_FILES[@]}" -eq 0 ]; then
     log "No changes to validate"
     exit 0
 fi
 
-log "Validating $(echo "$CHANGED_FILES" | wc -l) changed files"
+log "Validating ${#CHANGED_FILES[@]} changed files"
 
 # Clear CodeGuard results from previous run
 echo "[]" > "$AC_LOGS/codeguard-latest.json" 2>/dev/null || true
@@ -56,6 +70,7 @@ PROTECTED_PATTERNS=(
     "docs/agents/"
     "CONTRIBUTING.md"
     ".gitignore"
+    ".gitattributes"
     ".clang-format"
     "scripts/"
     "Makefile"
@@ -63,7 +78,7 @@ PROTECTED_PATTERNS=(
     "setup-"
 )
 
-for file in $CHANGED_FILES; do
+for file in "${CHANGED_FILES[@]}"; do
     for pattern in "${PROTECTED_PATTERNS[@]}"; do
         if [[ "$file" == *"$pattern"* ]]; then
             log "BLOCKED: Protected file modified: $file (matches $pattern)"
@@ -77,7 +92,7 @@ done
 # in tests/tests.cmake (client_eq_test, client_eq_smoothing_test, …) and
 # Claude correctly follows that pattern when adding regression coverage
 # for a bug fix. Without it, every fix that adds a test gets blocked.
-for file in $CHANGED_FILES; do
+for file in "${CHANGED_FILES[@]}"; do
     if [[ "$file" != src/* ]] \
        && [[ "$file" != tests/* ]] \
        && [[ "$file" != docs/* ]] \
@@ -93,26 +108,24 @@ for file in $CHANGED_FILES; do
 done
 
 # --- Check 3: Suspicious code patterns ---
-DIFF_CONTENT=$(git diff main 2>/dev/null)
-
 SUSPICIOUS_PATTERNS=(
-    'system\s*('
-    'popen\s*('
-    'exec\s*('
-    'eval\s*('
-    '__import__\s*('
+    'system\s*\('
+    'popen\s*\('
+    'exec\s*\('
+    'eval\s*\('
+    '__import__\s*\('
     'subprocess.*shell\s*=\s*True'
     'pickle\.load'
-    'yaml\.load\s*('
+    'yaml\.load\s*\('
     'curl.*\|\s*(bash|sh)'
     'wget.*\|\s*(bash|sh)'
-    'os\.system\s*('
-    'os\.popen\s*('
+    'os\.system\s*\('
+    'os\.popen\s*\('
     'QSettings'
 )
 
 for pattern in "${SUSPICIOUS_PATTERNS[@]}"; do
-    MATCHES=$(echo "$DIFF_CONTENT" | grep -cE "^\+.*$pattern" 2>/dev/null || true)
+    MATCHES=$(printf '%s\n' "$DIFF_CONTENT" | bgrep -cE "^\+.*$pattern" 2>/dev/null || true)
     if [ "${MATCHES:-0}" -gt 0 ]; then
         log "WARNING: Suspicious pattern found: $pattern ($MATCHES occurrences)"
         # Warnings don't block, but are logged for review
@@ -131,7 +144,7 @@ CREDENTIAL_PATTERNS=(
 )
 
 for pattern in "${CREDENTIAL_PATTERNS[@]}"; do
-    MATCHES=$(echo "$DIFF_CONTENT" | grep -cE "^\+.*$pattern" 2>/dev/null || true)
+    MATCHES=$(printf '%s\n' "$DIFF_CONTENT" | bgrep -cE "^\+.*$pattern" 2>/dev/null || true)
     if [ "${MATCHES:-0}" -gt 0 ]; then
         log "BLOCKED: Credential pattern found in diff: $pattern"
         ERRORS=$((ERRORS + 1))
@@ -145,7 +158,7 @@ done
 # that no such pattern would recognise. The GitHub service holds them and does
 # the comparing, as it does for comments. A diff that can't be checked is
 # blocked. The lines go over a pipe: argv is world-readable.
-ADDED_LINES=$(printf '%s' "$DIFF_CONTENT" | grep '^+' || true)
+ADDED_LINES=$(printf '%s' "$DIFF_CONTENT" | LC_ALL=C grep -a '^+' || true)
 if [ -n "$ADDED_LINES" ]; then
     SECRET_RC=0
     printf '%s\n' "$ADDED_LINES" | python3 "$AC_BIN/github_control.py" check 2>/dev/null || SECRET_RC=$?
@@ -160,7 +173,7 @@ fi
 
 # --- Check 5: Binary files ---
 BINARY_EXTENSIONS=(".so" ".dll" ".exe" ".bin" ".dylib" ".o" ".a")
-for file in $CHANGED_FILES; do
+for file in "${CHANGED_FILES[@]}"; do
     for ext in "${BINARY_EXTENSIONS[@]}"; do
         if [[ "$file" == *"$ext" ]]; then
             log "BLOCKED: Binary file addition: $file"
@@ -170,7 +183,7 @@ for file in $CHANGED_FILES; do
 done
 
 # --- Check 6: Diff size limit ---
-TOTAL_LINES=$(echo "$DIFF_CONTENT" | grep -c "^[+-]" 2>/dev/null || true)
+TOTAL_LINES=$(printf '%s\n' "$DIFF_CONTENT" | bgrep -c "^[+-]" 2>/dev/null || true)
 if [ "$TOTAL_LINES" -gt 1000 ]; then
     log "WARNING: Large diff ($TOTAL_LINES lines changed). Manual review strongly recommended."
 fi
@@ -221,7 +234,7 @@ fi
 
 # --- Check 8: Skill Scanner — injected .claude/ commands ---
 if command -v skill-scanner &>/dev/null; then
-    CLAUDE_CHANGES=$(echo "$CHANGED_FILES" | grep "^\.claude/" || true)
+    CLAUDE_CHANGES=$(printf '%s\n' "${CHANGED_FILES[@]}" | grep "^\.claude/" || true)
     if [ -n "$CLAUDE_CHANGES" ]; then
         log "Running Skill Scanner on .claude/ changes..."
         for dir in $(echo "$CLAUDE_CHANGES" | xargs -I{} dirname {} | sort -u); do
@@ -254,7 +267,7 @@ CPP_AIBOM="$AC_BIN/cpp-aibom"
 if [ -x "$CPP_AIBOM" ]; then
     log "Running cpp-aibom AIBOM scan (informational, not a gate)..."
     AIBOM_TMP=$(mktemp -t aibom-pr.XXXXXX)
-    trap 'rm -f "$AIBOM_TMP"' EXIT
+    trap 'rm -f "$AIBOM_TMP" "$CHANGED_LIST"' EXIT
     if "$CPP_AIBOM" scan "$WORKSPACE" -o "$AIBOM_TMP" 2>/dev/null; then
         AIBOM_SUMMARY=$(python3 -c "
 import json
