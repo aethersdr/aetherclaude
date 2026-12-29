@@ -165,7 +165,8 @@ def ssh(mac, command):
 
 
 def mac_ready(name, mac):
-    """Why this Mac can't take a job now, empty if it can."""
+    """Why this Mac can't take a job now, empty if it can. It has to say "ready":
+    Tailscale's SSH server doesn't pass on exit codes."""
     if list(active.values()).count(name) >= mac['slots']:
         return 'busy'
     try:
@@ -173,7 +174,8 @@ def mac_ready(name, mac):
                            stdin=subprocess.DEVNULL, timeout=30)
     except subprocess.TimeoutExpired:
         return 'no answer'
-    return '' if p.returncode == 0 else (p.stdout.strip() or 'unreachable')
+    answer = p.stdout.strip()
+    return '' if answer == 'ready' else answer or 'unreachable'
 
 
 def free_mac(wanted=None):
@@ -218,7 +220,7 @@ def run_job(name, status_sha, build_sha, what):
         log(f'dispatched {what} to {name} as {label[:19]}')
         threading.Thread(target=lambda: [log(label[:19], x.rstrip()) for x in vm.stdout], daemon=True).start()
         vm.wait(timeout=JOB_LIMIT + 300)
-        log(f'finished {what}, VM exit {vm.returncode}')
+        log(f'finished {what}')
     except Exception as e:                       # one bad job must not stop the service
         log(f'FAILED {what}: {e}')
     finally:
