@@ -371,14 +371,22 @@ class Console(unittest.TestCase):
             requests.append(path)
             return result[0], {'message': ''}
 
+        approved = {'k1'}
+
+        def send(request):
+            if not approved:
+                raise OSError('no answer')
+            return 'active' if request in {f'passkey-active {k}' for k in approved} else 'removed'
+
         def call(method, path, cookie=''):
             c = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=10)
-            c.request(method, path, '{}' if method == 'POST' else None,
+            c.request(method, path, '{"id": "k1"}' if method == 'POST' else None,
                       {'Content-Type': 'application/json', 'Cookie': cookie})
             r = c.getresponse()
             return r.status, r.read().decode(), r.headers.get('Set-Cookie')
 
-        with mock.patch.object(dash, 'passkey_request', passkey), mock.patch.object(dash, 'admin_prs', lambda: {'prs': []}):
+        with mock.patch.object(dash, 'passkey_request', passkey), mock.patch.object(dash, 'admin_prs', lambda: {'prs': []}), \
+             mock.patch('ac_request.send', send), mock.patch.object(dash, '_log_exc'):
             for cookie in ('', '__Host-ac_admin=', '__Host-ac_admin=' + 'a' * 43):
                 self.assertEqual(call('GET', '/api/admin/prs', cookie)[0], 401)
                 self.assertEqual(call('GET', '/api/admin/audit', cookie)[0], 401)
@@ -397,6 +405,13 @@ class Console(unittest.TestCase):
             self.assertIn('id="rows"', call('GET', '/admin', cookie)[1])
             self.assertEqual(call('POST', '/api/review-challenge', cookie)[0], 200)
             self.assertFalse(dash.admin_signed_in(cookie, time.time() + dash.ADMIN_SESSION_SECONDS + 1))
+            for now in ({'k2'}, set()):   # removed on the host, or the host doesn't answer
+                approved.clear()
+                approved.update(now)
+                self.assertEqual(call('GET', '/api/admin/prs', cookie)[0], 401)
+                self.assertEqual(call('POST', '/api/review-challenge', cookie)[0], 401)
+            approved.add('k1')
+            self.assertEqual(call('GET', '/api/admin/prs', cookie)[0], 200)
             call('POST', '/api/admin-logout', cookie)
             self.assertEqual(call('GET', '/api/admin/prs', cookie)[0], 401)
 

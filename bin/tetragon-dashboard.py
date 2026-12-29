@@ -4505,7 +4505,8 @@ def deploy_watch():
 # ── Admin console (/admin) ──────────────────────────────────────────────
 # Lists the open PRs and starts special reviews. All of it needs a passkey
 # sign-in, checked by the dispatcher; each review then takes the passkey again.
-# Sign-ins are kept in memory only, so a dashboard restart ends them.
+# Sign-ins are kept in memory only, so a dashboard restart ends them; removing
+# the passkey on the host does too.
 ADMIN_COOKIE = '__Host-ac_admin'
 ADMIN_SESSION_SECONDS = 12 * 3600
 ADMIN_ONLY = ('/api/review-challenge', '/api/special-review')
@@ -4513,14 +4514,14 @@ _admin_sessions = {}
 _admin_sessions_lock = threading.Lock()
 
 
-def admin_sign_in(now=None):
-    """Start a session and return the Set-Cookie value for it."""
+def admin_sign_in(passkey, now=None):
+    """Start a session for this passkey and return the Set-Cookie value for it."""
     import secrets
     now, token = now or time.time(), secrets.token_urlsafe(32)
     with _admin_sessions_lock:
-        for t in [t for t, end in _admin_sessions.items() if end <= now]:
+        for t in [t for t, (end, _) in _admin_sessions.items() if end <= now]:
             del _admin_sessions[t]
-        _admin_sessions[token] = now + ADMIN_SESSION_SECONDS
+        _admin_sessions[token] = (now + ADMIN_SESSION_SECONDS, passkey)
     return f'{ADMIN_COOKIE}={token}; Path=/; Max-Age={ADMIN_SESSION_SECONDS}; Secure; HttpOnly; SameSite=Strict'
 
 
@@ -4529,9 +4530,20 @@ def _admin_token(cookies):
     return found[1] if found else ''
 
 
+def _passkey_active(passkey):
+    """Is this passkey still approved on the host? Without an answer: no."""
+    try:
+        from ac_request import send
+        return send(f'passkey-active {passkey}') == 'active'
+    except Exception as e:
+        _log_exc('passkey-active', e)
+        return False
+
+
 def admin_signed_in(cookies, now=None):
     with _admin_sessions_lock:
-        return _admin_sessions.get(_admin_token(cookies), 0) > (now or time.time())
+        end, passkey = _admin_sessions.get(_admin_token(cookies), (0, None))
+    return end > (now or time.time()) and _passkey_active(passkey)
 
 
 def admin_sign_out(cookies):
@@ -4636,7 +4648,7 @@ _AUDIT_STEPS = {
 
 def audit_text(d):
     """One audit line in words."""
-    action, key, pr = d.get('action'), d.get('key'), f"PR #{d.get('pr')} at {str(d.get('sha'))[:10]}"
+    action, key, pr = d.get('action'), f"{d.get('key')}{' (' + str(d['name']) + ')' if d.get('name') else ''}", f"PR #{d.get('pr')} at {str(d.get('sha'))[:10]}"
     if action == 'review':
         return (f"Passkey {key} approved a special review of {pr} ({d.get('model')}, {d.get('effort')}, "
                 f"auto-merge {'on' if d.get('merge') else 'off'})")
@@ -4658,7 +4670,8 @@ def audit_text(d):
         'batch-triage': f'Passkey {key} started a batch triage',
         'requested': f'Passkey {key} asked to be approved',
         'approved': f"Passkey {key} approved on the host by {d.get('by')}",
-        'removed': f"All {d.get('count')} passkey(s) removed on the host by {d.get('by')}",
+        'named': f"Passkey {key} named on the host by {d.get('by')}",
+        'removed': f"{'Passkey ' + key if d.get('key') else 'All ' + str(d.get('count')) + ' passkey(s)'} removed on the host by {d.get('by')}",
         'refused': f"Passkey attempt refused ({d.get('job')})"
                    + (f", and {d['unlogged']} more before it" if d.get('unlogged') else ''),
     }.get(action, str(action))
@@ -4784,14 +4797,13 @@ PASSKEY_REPLIES = {
     'queued': (202, 'Batch triage started.'),
     'running': (409, 'A batch triage is already running.'),
     'refused': (403, 'The host did not accept this passkey. It may not be approved yet.'),
-    'full': (429, 'Too many passkeys are waiting for approval. Try again in 15 minutes.'),
     'signed-in': (200, 'Signed in.'),
     'no-token': (503, "The reviewer account's token is not stored on the host yet."),
 }
 REVIEW_REPLIES = {'queued': (202, 'Review started.'), 'running': (409, 'A review of this PR is already running.')}
 PASSKEY_REQUESTS = {
     '/api/passkey-challenge': ('passkey-challenge', ()),
-    '/api/passkey-register': ('passkey-register', ('id', 'key', 'client', 'auth')),
+    '/api/passkey-register': ('passkey-register', ('invite', 'id', 'key', 'client', 'auth')),
     '/api/batch-triage': ('batch-triage', ('id', 'signature', 'client', 'auth')),
     '/api/admin-challenge': ('passkey-challenge', ()),
     '/api/admin-login': ('admin-login', ('id', 'signature', 'client', 'auth')),
@@ -4828,6 +4840,8 @@ def passkey_request(path, body):
         if word == 'code' and rest:
             return 200, {'code': rest[0]}
         replies = {**PASSKEY_REPLIES, **REVIEW_REPLIES} if job == 'special-review' else PASSKEY_REPLIES
+        if job == 'passkey-register':
+            replies = {'refused': (403, 'The host did not accept this. The invitation may be wrong, used or expired.')}
         status, message = replies.get(word, (503, 'The job dispatcher refused the request.'))
         if status == 202 and job == 'special-review':
             _record_special_review(msg['request'], payload)
@@ -8801,32 +8815,25 @@ return r.json();
 async function startBatchTriage(say){
 const c=await passkeyPost('/api/passkey-challenge',{});
 if(!c.challenge)return say(c.message);
-if(!c.ids.length)return say('No passkey has been approved yet. Add one first.');
+if(!c.ids.length)return say('No passkey has been approved yet.');
 const k=await navigator.credentials.get({publicKey:{challenge:unb64u(c.challenge),rpId:location.hostname,userVerification:'required',timeout:120000,allowCredentials:c.ids.map(id=>({type:'public-key',id:unb64u(id)}))}});
 say('Checking…');
 say((await passkeyPost('/api/batch-triage',{id:b64u(k.rawId),signature:b64u(k.response.signature),client:b64u(k.response.clientDataJSON),auth:b64u(k.response.authenticatorData)})).message);
 }
-async function addPasskey(say){
-const c=await passkeyPost('/api/passkey-challenge',{});
-if(!c.challenge)return say(c.message);
-const k=await navigator.credentials.create({publicKey:{challenge:unb64u(c.challenge),rp:{id:location.hostname,name:'AetherClaude dashboard'},user:{id:crypto.getRandomValues(new Uint8Array(16)),name:'operator',displayName:'AetherClaude operator'},pubKeyCredParams:[{type:'public-key',alg:-7},{type:'public-key',alg:-257}],authenticatorSelection:{residentKey:'preferred',userVerification:'required'},excludeCredentials:c.ids.map(id=>({type:'public-key',id:unb64u(id)})),timeout:120000}});
-const r=await passkeyPost('/api/passkey-register',{id:b64u(k.rawId),key:b64u(k.response.getPublicKey()),client:b64u(k.response.clientDataJSON),auth:b64u(k.response.getAuthenticatorData())});
-say(r.code?'Passkey created. Approve it on the host within 15 minutes with this code: '+r.code:r.message);
-}
 function showBatchTriage(){
 document.getElementById('modal-title').textContent='Batch Triage';
 document.getElementById('modal-body').innerHTML='<p style="color:#8598b4;margin-bottom:12px">Triages every open issue that has no triage label yet. It posts public comments on GitHub and can close issues that have no usable detail.</p>'+
-'<button class="fbtn" id="bt-go">Start with passkey</button> <button class="fbtn" id="bt-add">Add a passkey</button><p id="bt-msg" role="status" style="margin-top:12px;min-height:1.2em"></p>';
+'<button class="fbtn" id="bt-go">Start with passkey</button><p id="bt-msg" role="status" style="margin-top:12px;min-height:1.2em"></p>';
 document.getElementById('modal').classList.add('show');
-const go=document.getElementById('bt-go'),add=document.getElementById('bt-add'),msg=document.getElementById('bt-msg');
+const go=document.getElementById('bt-go'),msg=document.getElementById('bt-msg');
 const run=f=>async()=>{
-go.disabled=add.disabled=true;msg.textContent='Waiting for your passkey…';
+go.disabled=true;msg.textContent='Waiting for your passkey…';
 try{await f(t=>{msg.textContent=t})}
-catch(e){msg.textContent=e.name==='NotAllowedError'?'The passkey request was cancelled or timed out.':e.name==='InvalidStateError'?'This device already has an approved passkey.':'It failed: '+e.message}
-go.disabled=add.disabled=false;
+catch(e){msg.textContent=e.name==='NotAllowedError'?'The passkey request was cancelled or timed out.':'It failed: '+e.message}
+go.disabled=false;
 };
-go.onclick=run(startBatchTriage);add.onclick=run(addPasskey);
-if(!window.PublicKeyCredential){go.disabled=add.disabled=true;msg.textContent='This browser does not support passkeys.'}
+go.onclick=run(startBatchTriage);
+if(!window.PublicKeyCredential){go.disabled=true;msg.textContent='This browser does not support passkeys.'}
 }
 function showMcpScan(){
 const r=lastData.rings||{};
@@ -14813,7 +14820,7 @@ a{{color:#0a6aba}}
             self._send_body(b'{}', 'application/json', extra_headers=(
                 ('Set-Cookie', admin_sign_out(self.headers.get('Cookie'))),))
         elif self.path in PASSKEY_REQUESTS:
-            length, headers = self.headers.get('Content-Length', ''), ()
+            length, headers, body = self.headers.get('Content-Length', ''), (), b''
             if self.path in ADMIN_ONLY and not admin_signed_in(self.headers.get('Cookie')):
                 status, reply = 401, {'message': 'Sign in with your passkey.'}
             elif not (self.headers.get('Content-Type') or '').startswith('application/json'):
@@ -14821,9 +14828,10 @@ a{{color:#0a6aba}}
             elif not re.fullmatch(r'[0-9]{1,4}', length) or int(length) > 5000:
                 status, reply = 413, {'message': 'Request too large.'}
             else:
-                status, reply = passkey_request(self.path, self.rfile.read(int(length)))
+                body = self.rfile.read(int(length))
+                status, reply = passkey_request(self.path, body)
             if status == 200 and self.path == '/api/admin-login':
-                headers = (('Set-Cookie', admin_sign_in()), ('Cache-Control', 'no-store'))
+                headers = (('Set-Cookie', admin_sign_in(json.loads(body)['id'])), ('Cache-Control', 'no-store'))
             if status == 202 and self.path == '/api/batch-triage':
                 with lock:
                     append_event({'time': now_utc_iso(), 'type': 'WEBHOOK', 'uid': 0, 'binary': 'trigger',
