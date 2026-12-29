@@ -1425,7 +1425,7 @@ security_audit_block() {
 pr_diff_to_file() {
     local wt="$1" out="$2" mb
     : > "$out"
-    git -C "$WORKSPACE" fetch -q origin main 2>/dev/null || true
+    git -C "$WORKSPACE" fetch -q --no-write-fetch-head origin main 2>/dev/null || true
     mb=$(git -C "$wt" merge-base origin/main HEAD 2>/dev/null) || return 0
     [ -n "$mb" ] || return 0
     git -C "$wt" diff -U0 "$mb" HEAD > "$out" 2>/dev/null || : > "$out"
@@ -1449,6 +1449,18 @@ pr_blast_radius() {
         printf '%s' "**Blast radius: not computed** (the scorer failed). Treat this change's reach as unknown, not as low; you do not need a Blast radius section." > "$md"
     fi
     printf '%s' "$json"
+}
+
+# Check out a PR's newest commit into a throwaway worktree. Runs share the
+# repository, FETCH_HEAD included, so each checkout goes by a ref of its own.
+checkout_pr() {  # checkout_pr NUMBER DIR
+    local ref="refs/ac/checkout/${2##*/}-$$" ok=0
+    rm -rf "$2" 2>/dev/null
+    git -C "$WORKSPACE" worktree prune 2>/dev/null || true
+    git -C "$WORKSPACE" fetch -q --no-write-fetch-head origin "+refs/pull/$1/head:$ref" 2>/dev/null \
+        && git -C "$WORKSPACE" worktree add -q --detach "$2" "$ref" 2>/dev/null || ok=1
+    git -C "$WORKSPACE" update-ref -d "$ref" 2>/dev/null || true
+    return "$ok"
 }
 
 review_single_pr() {
@@ -1518,10 +1530,7 @@ list_pr_files for the remainder before commenting on anything below this point]"
     local pr_worktree="$AC_WORKTREES/pr-${pr_number}"
     [ -z "${SPECIAL_REVIEW:-}" ] || pr_worktree="$AC_WORKTREES/review-${pr_number}"
     local have_pr_worktree=0
-    rm -rf "$pr_worktree" 2>/dev/null
-    git -C "$WORKSPACE" worktree prune 2>/dev/null || true
-    if git -C "$WORKSPACE" fetch -q origin "pull/${pr_number}/head" 2>/dev/null \
-       && git -C "$WORKSPACE" worktree add -q --detach "$pr_worktree" FETCH_HEAD 2>/dev/null; then
+    if checkout_pr "$pr_number" "$pr_worktree"; then
         have_pr_worktree=1
     else
         log "PR #${pr_number}: could not check out head — CodeGuard + Antares skipped"
@@ -1962,10 +1971,7 @@ print('yes' if row else '')
 " 2>/dev/null)
         if [ -z "$already_detected" ]; then
             local ci_worktree="$AC_WORKTREES/ci-${pr_number}"
-            rm -rf "$ci_worktree" 2>/dev/null
-            git -C "$WORKSPACE" worktree prune 2>/dev/null || true
-            if git -C "$WORKSPACE" fetch -q origin "pull/${pr_number}/head" 2>/dev/null \
-               && git -C "$WORKSPACE" worktree add -q --detach "$ci_worktree" FETCH_HEAD 2>/dev/null; then
+            if checkout_pr "$pr_number" "$ci_worktree"; then
                 local ci_tmp
                 ci_tmp=$(mktemp -d -t pr-ci.XXXXXX)
                 pr_diff_to_file "$ci_worktree" "$ci_tmp/diff"
