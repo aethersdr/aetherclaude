@@ -80,7 +80,7 @@ def pricing_functions(path, names):
 
 
 class ReviewModelTests(unittest.TestCase):
-    def run_wrapper(self, extra_args, traceparent=None):
+    def run_wrapper(self, extra_args, traceparent=None, prompt='review prompt with spaces', exit_code=0):
         with tempfile.TemporaryDirectory(prefix='review-model-') as tmp:
             scratch = Path(tmp)
             capture = scratch / 'args.json'
@@ -91,7 +91,10 @@ class ReviewModelTests(unittest.TestCase):
                 'with open(os.environ["REVIEW_TEST_ARGS"], "w") as f:\n'
                 '    json.dump(sys.argv[1:], f)\n'
                 'with open(os.environ["REVIEW_TEST_ARGS"] + ".tp", "w") as f:\n'
-                '    f.write(os.environ.get("TRACEPARENT", ""))\n')
+                '    f.write(os.environ.get("TRACEPARENT", ""))\n'
+                'with open(os.environ["REVIEW_TEST_ARGS"] + ".in", "w") as f:\n'
+                '    f.write(sys.stdin.read())\n'
+                f'sys.exit({exit_code})\n')
             fake_claude.chmod(0o755)
             for name, body in {
                 'uuidgen': 'echo 00000000-0000-4000-8000-000000000001',
@@ -114,12 +117,17 @@ class ReviewModelTests(unittest.TestCase):
                 'log_galileo_run() { :; }',
                 *([f'otel_traceparent() {{ echo {shlex.quote(traceparent)}; }}'] if traceparent else []),
                 shell_function('run_claude'),
-                'run_claude "review prompt with spaces" ' + shlex.quote(str(scratch / 'run.log'))
-                + ''.join(' ' + shlex.quote(arg) for arg in extra_args),
+                'run_claude "$(cat ' + shlex.quote(str(scratch / 'prompt')) + ')" ' + shlex.quote(str(scratch / 'run.log'))
+                + ''.join(' ' + shlex.quote(arg) for arg in extra_args)
+                + ' || printf %s "$SPECIAL_FAILURE" > ' + shlex.quote(str(scratch / 'why')),
             ])
+            (scratch / 'prompt').write_text(prompt)
+            (scratch / 'why').write_text('')
             subprocess.run([shutil.which('bash'), '-c', command], env=env,
                            check=True, capture_output=True, text=True, timeout=15)
             self.last_traceparent = Path(str(capture) + '.tp').read_text()
+            self.last_prompt = Path(str(capture) + '.in').read_text().rstrip('\n')
+            self.last_failure = (scratch / 'why').read_text()
             return json.loads(capture.read_text())
 
     def test_traceparent_reaches_claude_through_env(self):
@@ -129,6 +137,17 @@ class ReviewModelTests(unittest.TestCase):
         args = self.run_wrapper([], traceparent=tp)
         self.assertEqual(self.last_traceparent, tp)
         self.assertEqual(args[args.index('--model') + 1], 'claude-opus-5-6')
+
+    def test_prompt_longer_than_one_argument_may_be(self):
+        prompt = 'review\n\n' + 'é $HOME `x` ' * 40000
+        self.assertNotIn(prompt, self.run_wrapper([], prompt=prompt))
+        self.assertEqual((self.last_prompt, self.last_failure), (prompt.rstrip('\n'), ''))
+
+    def test_why_a_run_failed_is_kept(self):
+        self.run_wrapper([], exit_code=3)
+        self.assertEqual(self.last_failure, 'Claude did not finish (exit code 3).')
+        self.run_wrapper([], exit_code=126)
+        self.assertRegex(self.last_failure, '^Claude could not be started: ')
 
     def test_all_orchestrator_callers_use_opus_5_6(self):
         args = self.run_wrapper([])
@@ -155,7 +174,7 @@ class ReviewModelTests(unittest.TestCase):
         rules = 'CodeGuard rules: URLs with credentials like `mongodb://user:pass@host`'
         args = self.run_wrapper(['', rules])
         self.assertEqual(args[args.index('--append-system-prompt') + 1], rules)
-        self.assertEqual(args[args.index('-p') + 1], 'review prompt with spaces')
+        self.assertEqual(self.last_prompt, 'review prompt with spaces')
         self.assertEqual(args[args.index('--allowedTools') + 1], 'Read,Glob,Grep')
 
     def test_no_system_prompt_flag_without_text(self):

@@ -109,7 +109,7 @@ run_claude() {
     local pid
     env -u GH_TOKEN -u GITHUB_TOKEN -u GH_APP_TOKEN -u GITHUB_APP_ID \
         HOME="$HOME" PATH="$PATH" \
-        "$AC_BIN/claude-run" claude -p "$prompt" \
+        "$AC_BIN/claude-run" claude -p \
             --model claude-opus-5-6 \
             --effort low \
             --setting-sources user \
@@ -119,7 +119,7 @@ run_claude() {
             --disallowedTools "Bash(sudo *),Bash(curl *),Bash(wget *),Bash(rm -rf *),Bash(ssh *),Bash(scp *),Bash(nc *),Bash(ncat *),Bash(dd *),Bash(mount *),Bash(chmod *),Bash(chown *),Bash(chsh *),Bash(passwd *),Bash(brew *),Bash(npm *),Bash(pip *),Bash(nft *),Bash(systemctl *),Bash(git push *),Bash(git commit *),Bash(cat $AC_HOME/.env),Bash(cat $AC_HOME/.git-credentials),Bash(cat $AC_HOME/.github-app-key.pem),Bash(echo \$*),Bash(env),Bash(printenv),Bash(set),WebFetch,WebSearch,Edit,Write,NotebookEdit,mcp__aetherclaude-github__create_pull_request,mcp__aetherclaude-github__create_pr_review,mcp__aetherclaude-github__comment_on_discussion" \
             --append-system-prompt "$GITHUB_NOTE" \
             --mcp-config "$AC_HOME/.claude/mcp-servers.json" \
-        < /dev/null > "$logfile" 2>&1 &
+        <<<"$prompt" > "$logfile" 2>&1 &
     pid=$!
     ( sleep "$CLAUDE_TIMEOUT"; kill -0 "$pid" 2>/dev/null && kill -9 "$pid" 2>/dev/null ) &
     local watchdog=$!

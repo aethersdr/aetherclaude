@@ -800,6 +800,8 @@ run_claude() {
         declare -F otel_traceparent >/dev/null && _tp="$(otel_traceparent)"
         [ -n "$_tp" ] && tp_env=(TRACEPARENT="$_tp")
         local telemetry_settings='{"env":{"CLAUDE_CODE_ENABLE_TELEMETRY":"1","CLAUDE_CODE_ENHANCED_TELEMETRY_BETA":"1","OTEL_METRICS_EXPORTER":"otlp","OTEL_TRACES_EXPORTER":"otlp","OTEL_LOGS_EXPORTER":"none"}}'
+        # The prompt goes in on standard input: Linux allows a single argument
+        # 128 KB at most, and a large PR's prompt is longer.
         # env takes its -u options before any NAME=VALUE: TRACEPARENT goes with
         # the assignments, never ahead of an option.
         env \
@@ -817,7 +819,7 @@ run_claude() {
             GIT_COMMITTER_NAME="$BOT_GIT_NAME" GIT_COMMITTER_EMAIL="$BOT_GIT_EMAIL" \
             CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=$((CLAUDE_BACKGROUND_WAIT * 1000)) \
             OTEL_RESOURCE_ATTRIBUTES="aetherclaude.trace_id=${AETHER_TRACE_ID:-none},aetherclaude.run=${LOCK_KEY:-none}" \
-            "$AC_BIN/claude-run" claude -p "$prompt" \
+            "$AC_BIN/claude-run" claude -p \
                 --model "${REVIEW_MODEL:-claude-opus-5-6}" \
                 --effort "${REVIEW_EFFORT:-low}" \
                 --session-id "$claude_session_id" \
@@ -829,7 +831,7 @@ run_claude() {
                 --disallowedTools "Bash(sudo *),Bash(curl *),Bash(wget *),Bash(rm -rf *),Bash(ssh *),Bash(scp *),Bash(nc *),Bash(ncat *),Bash(dd *),Bash(mount *),Bash(chmod *),Bash(chown *),Bash(chsh *),Bash(passwd *),Bash(brew *),Bash(npm *),Bash(pip *),Bash(nft *),Bash(systemctl *),Bash(git push *),Bash(git * push *),Bash(*.credentials.json*),Bash(*.github-app-key*),Bash(cat $AC_HOME/.env),Bash(cat $AC_HOME/.git-credentials),Bash(cat $AC_HOME/.github-app-key.pem),Bash(echo \$*),Bash(env),Bash(printenv),Bash(set),Bash(git diff --no-index *),Bash(git *--no-index*),Read(/$AC_HOME/.env),Read(/$AC_HOME/.env.*),Read(/$AC_HOME/.git-credentials),Read(/$AC_HOME/.github-app-key.pem),Read(/$AC_HOME/.claude/.credentials.json),Read(/$AC_HOME/.ssh/**),Edit(/$AC_HOME/.env),Edit(/$AC_HOME/.claude/settings.json),WebFetch,WebSearch${denied}${REVIEW_DENY:+,$REVIEW_DENY}" \
                 ${system_prompt_args[@]+"${system_prompt_args[@]}"} \
                 --mcp-config "$AC_HOME/.claude/mcp-servers.json" \
-            >> "$logfile" 2>&1 &
+            >> "$logfile" 2>&1 <<<"$prompt" &
         claude_pid=$!
 
         # Heartbeat watchdog (Foundry Principle III). Polls the active
@@ -940,6 +942,7 @@ run_claude() {
         if [ "$exit_code" -eq 143 ] || [ "$exit_code" -eq 137 ]; then
             log "ERROR: Claude Code was killed by watchdog (exit $exit_code)"
             CLAUDE_WATCHDOG_KILLED=1
+            SPECIAL_FAILURE="Claude was stopped: it was silent or ran for too long."
             log_galileo_run "fail" "$logfile" "$session_dir"
             return 1
         fi
@@ -956,6 +959,11 @@ run_claude() {
         fi
 
         # Non-retryable error (auth, MCP validation, real exception, etc.)
+        SPECIAL_FAILURE="Claude did not finish (exit code $exit_code)."
+        if [ "$exit_code" -eq 126 ] || [ "$exit_code" -eq 127 ]; then
+            SPECIAL_FAILURE="Claude could not be started: $(tail -n 1 "$logfile" | head -c 200)"
+        fi
+        log "ERROR: $SPECIAL_FAILURE"
         log_galileo_run "fail" "$logfile" "$session_dir"
         return "$exit_code"
     done
