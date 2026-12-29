@@ -54,6 +54,17 @@ class Plan(unittest.TestCase):
         for unit in ('ac-run@.service', 'ac-deploy.service', 'ac-cloudflared-shadow.service', 'ac-firewall.service'):
             self.assertNotIn(f'systemctl try-restart {unit}', steps)
 
+    def test_account_settings_in_use_are_kept_current(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            units = Path(tmp, 'etc/systemd/system')
+            for unit in ('ac-claude@.service', 'ac-dashboard.service'):
+                (units / f'{unit}.d').mkdir(parents=True)
+                (units / f'{unit}.d/50-orchestrator-account.conf').write_text('old')
+            changed = [d for d in ac.host_changes(BIN.parent, tmp) if 'orchestrator' in d]
+            self.assertEqual(sorted(changed), [f'/etc/systemd/system/{u}.d/50-orchestrator-account.conf'
+                                               for u in ('ac-claude@.service', 'ac-dashboard.service')])
+            self.assertEqual(self.steps(host=changed), ['systemctl daemon-reload', 'systemctl try-restart ac-dashboard.service'])
+
     def test_every_mapped_file_exists(self):
         for src in ac.HOST_FILES:
             self.assertTrue((BIN.parent / src).is_file(), src)

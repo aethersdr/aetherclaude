@@ -1,6 +1,7 @@
 # The orchestrator's own account
 
-Installed by `scripts/orchestrator-account.sh on`, not by the deploy. It moves the
+Installed by `scripts/orchestrator-account.sh on`. The deploy keeps the installed
+files current, but never adds or removes one. It moves the
 orchestrator (`ac-run@`, `ac-pr-check@`, `ac-break-finder` and the scheduled jobs that
 talk to GitHub) from `aetherclaude` to `acorch`. Claude, DefenseClaw and the jobs
 that need no GitHub token stay `aetherclaude`.

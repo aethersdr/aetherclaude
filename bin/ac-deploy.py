@@ -133,17 +133,27 @@ def sync_tree(new, live):
     return changed + removed
 
 
-def host_files(tree):
+def host_files(tree, root='/'):
     files = {dst: Path(tree, src) for src, dst in HOST_FILES.items()}
     for unit in sorted(Path(tree, 'config/systemd').glob('ac-*.*')):
         if unit.suffix in ('.service', '.socket', '.timer', '.slice'):
             files[f'/etc/systemd/system/{unit.name}'] = unit
+    # scripts/orchestrator-account.sh adds and removes these; those in use are kept current.
+    accounts = Path(tree, 'config/orchestrator-account')
+    if (accounts / 'units').is_file():
+        used = {'ac-orchestrator-files.service': 'ac-orchestrator-files.service'}
+        for line in (accounts / 'units').read_text().splitlines():
+            if line and not line.startswith('#'):
+                unit, name = line.split()
+                used[f'{unit}.d/50-orchestrator-account.conf'] = name
+        files |= {f'/etc/systemd/system/{dst}': accounts / name for dst, name in used.items()
+                  if Path(root, 'etc/systemd/system', dst).is_file()}
     return {dst: src for dst, src in files.items() if src.is_file()}
 
 
 def host_changes(tree, root='/'):
     changed = []
-    for dst, src in host_files(tree).items():
+    for dst, src in host_files(tree, root).items():
         live = Path(root, dst.lstrip('/'))
         if not live.is_file() or not filecmp.cmp(src, live, shallow=False):
             changed.append(dst)
@@ -162,7 +172,7 @@ def dashboard_files(tree):
 def plan_actions(tree, tree_changed, host_changed):
     """Service commands for a set of changed files, in the order to run them."""
     host = set(host_changed)
-    units = {Path(d).name for d in host if re.fullmatch(r'/etc/systemd/system/[^/]+', d)}
+    units = {m[1] for m in (re.fullmatch(r'/etc/systemd/system/([^/]+?)(\.d/50-orchestrator-account\.conf)?', d) for d in host) if m}
     restart = {u for u in units if u in RESTARTABLE or u.endswith('.timer')}
     steps = []
     if any(d.startswith('/etc/systemd/system/') for d in host):
@@ -310,7 +320,7 @@ printf '%s\0' tests/test_*.py | xargs -0 -P 4 -I{} bash -c 'one "$1"' "$2" {}'''
         (self.prev / 'host').mkdir(parents=True)
         sync_tree_into(self.live, self.prev / 'tree')
         absent = []
-        for dst in host_files(tree):
+        for dst in host_files(tree, self.root):
             live = self.root / dst.lstrip('/')
             if live.is_file():
                 put(live, self.prev / 'host' / dst.lstrip('/'))
@@ -320,7 +330,7 @@ printf '%s\0' tests/test_*.py | xargs -0 -P 4 -I{} bash -c 'one "$1"' "$2" {}'''
 
     def install(self, tree, everything=False):
         tree_changed, host_changed = sync_tree(tree, self.live), host_changes(tree, self.root)
-        files = host_files(tree)
+        files = host_files(tree, self.root)
         if everything:
             tree_changed, host_changed = sorted(tree_files(tree, UNUSED | RUNTIME)), sorted(files)
         for dst in host_changed:
