@@ -59,7 +59,7 @@ tr.ev td{background:rgba(6,11,19,.55);padding:14px 16px 16px}
 .stat{border:1px solid var(--line);border-radius:8px;padding:6px 4px;text-align:center;background:var(--bg-1)}.stat b{display:block;font-family:var(--mono);font-size:15px;color:var(--ink)}.stat span{font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.3px}
 .facts{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:5px 14px}.facts dt{color:var(--muted)}.facts dd{overflow-wrap:anywhere}
 .log{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:3px 12px;max-height:210px;overflow-y:auto;scrollbar-width:thin}.log>span{overflow-wrap:anywhere}
-.sect{margin-top:14px}
+.sect{margin-top:14px}.asked{margin-bottom:6px}.asked dd{margin:0 0 8px;max-width:75ch;overflow-wrap:anywhere}
 .special{grid-column:1/-1;display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:14px 32px}
 #ctl{display:grid;gap:10px;align-content:start}#ctl .pick{display:flex;flex-wrap:wrap;gap:12px}
 #ctl label.sel{display:grid;gap:4px;font-size:11px;color:var(--muted)}
@@ -145,12 +145,18 @@ card.append(facts([['Contributing since',day(a.first_at)],['Open PRs',String(prs
 const log=el('div','log');for(const e of a.events){const [t,n]=e.ref.split('#'),path={pr:'pull',issue:'issues',discussion:'discussions'}[t];
 log.append(ago(e.at),el('span','',(EVENTS[e.rule]||e.rule.replaceAll('_',' '))+' ',path?link('https://github.com/aethersdr/AetherSDR/'+path+'/'+n,'#'+n):n||''))}
 card.append(el('div','ph2 sect','Recent author activity'),a.events.length?log:el('p','m','None recorded.'));return card}
+function standing(p,who){const r=p.reviewers[who],moved=r&&r.sha!==p.sha?', new commits since':'';
+if(p.objections.includes(who))return ['crit','change request stands'+(p.objection_shas[who]!==p.sha?', new commits since':'')];
+if(p.approvals.includes(who))return ['good','approved'+moved];return ['m','commented'+moved]}
 function about(p){
-const [add,del,files,commits]=p.size,l=p.last_review,card=el('div','card',el('div','ph2','What this PR is for'),el('p','intent',p.intent||'The author gave no description.'));
+const [add,del,files,commits]=p.size,l=p.last_review,ai=p.summary.intent,card=el('div','card',el('div','ph2',ai?'What this PR is for · AI summary':'From the author’s description'),el('p','intent',ai||p.intent||'The author gave no description.'));
 const heads=[['Current head',sha(p,p.sha)],['Last reviewed head',...(l?[sha(p,l.sha),' by '+l.by+', ',ago(l.at),' ',l.sha===p.sha?el('span','good','· current'):el('span','warn','· new commits since')]:[el('span','m','Not reviewed yet')])]];
 for(const o of p.objections)heads.push(['Changes requested',o+' at ',sha(p,p.objection_shas[o]),p.objection_shas[o]===p.sha?' (current head)':' (older head)']);
 card.append(facts([...heads,['Size',el('span','good','+'+add.toLocaleString()),' ',el('span','crit','−'+del.toLocaleString()),' in '+plural(files,'file')+', '+plural(commits,'commit')],['Opened',ago(p.created)],['On GitHub',link(p.url,'Pull request'),' · ',link(p.url+'/files','Changes'),' · ',link(p.url+'/checks','Checks')]]));
 if(p.labels.length)card.append(el('div','chips',...p.labels.map(t=>el('span','chip',t))));
+const asked=Object.entries(p.summary.asked);
+if(asked.length){const list=el('dl','asked');for(const [who,text] of asked){const [cls,state]=standing(p,who);list.append(el('dt','',el('b','t',who),' ',el('span',cls,state)),el('dd','',text))}
+card.append(el('div','ph2 sect','What reviewers asked for · AI summary'),list,el('p','note m','Written by a local model and can be wrong. The status beside each name comes from GitHub.'))}
 const log=el('div','log');for(const e of p.activity){const what=KINDS[e.kind]||e.kind;log.append(ago(e.at),el('span','',el('span','t',e.by),' ',e.url?link(e.url,what):what,e.text?' '+e.text:''))}
 card.append(el('div','ph2 sect','Recent PR activity'),p.activity.length?log:el('p','m','None yet.'));return card}
 function special(p){

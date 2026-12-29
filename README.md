@@ -221,6 +221,13 @@ review of a PR with such a request is only a comment. The other arms auto-merge,
 or merges at once if every required check has already passed, even when an
 optional one failed. Each passkey approval covers one PR, commit, model, effort
 and both choices.
+
+What a PR is for and what each reviewer asked for are summarized by a small local
+model (`qwen3.5:9b`; install it with `ollama pull qwen3.5:9b`). The dashboard makes
+the summaries in the background while no debug build runs, and keeps each until its
+text changes. They are only shown, never used in a review. Until there is one, the
+console shows the start of the author's description.
+
 Every step is recorded: the run in the Agent Walk like any other, what passkeys
 were used for in `/var/log/ac-dispatch/passkey.jsonl`, and what was done on GitHub
 in `/var/lib/ac-review-post/audit.jsonl`. The console's audit log shows both files.

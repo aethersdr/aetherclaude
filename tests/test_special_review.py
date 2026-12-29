@@ -476,6 +476,7 @@ class Console(unittest.TestCase):
         self.assertEqual((p['author'], p['stage'], p['threads'], p['size']), ('ghost', 'changes', 1, [1, 2, 3, 4]))
         self.assertEqual(p['check_counts'], {'passed': 6, 'failed': 1, 'running': 2})
         self.assertEqual((p['objections'], p['objection_shas']), (['a'], {'a': None}))
+        self.assertEqual((p['approvals'], p['reviewers']['a']), (['b'], {'state': 'CHANGES_REQUESTED', 'sha': 'old'}))
         self.assertEqual((p['last_review']['by'], p['last_review']['sha']), ('a', 'old'))   # not the author's own replies
         self.assertEqual([(e['kind'], e['by']) for e in p['activity']], [('ReopenedEvent', 'a'), ('commit', 'N')])
         node['commits']['nodes'][0]['commit']['statusCheckRollup'] = None
@@ -487,7 +488,7 @@ class Console(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(dash, '_admin_fetch_prs', lambda: prs), \
              mock.patch.object(dash, 'AC_STATE', tmp), mock.patch.object(dash, '_log_exc') as logged, \
              mock.patch.dict(dash._admin_cache, at=0.0), mock.patch.dict(dash._admin_authors, at=0.0, people=None, busy=True), \
-             mock.patch.object(dash, 'AUDIT_LOGS', {'review-post': tmp + '/audit'}):
+             mock.patch.object(dash, 'AUDIT_LOGS', {'review-post': tmp + '/audit'}), mock.patch.object(dash, 'SUMMARY_FILE', tmp + '/none'):
             Path(tmp, 'audit').write_text('broken\n' + ''.join(json.dumps(
                 {'at': at, 'action': action, 'id': f'g{at}', 'pr': 7, 'sha': SHA, 'state': 'approved'}) + '\n'
                 for at, action in ((1, 'result'), (2, 'verdict'), (3, 'result'))))
@@ -503,6 +504,54 @@ class Console(unittest.TestCase):
                 dash._load_authors()
             people = dash.admin_prs()['authors']
             self.assertEqual((list(people), people['a']['points'], len(people['a']['events'])), (['a'], 5, 10))
+
+    NODE = {'number': 7, 'title': 'T', 'body': 'B <!-- hidden -->', 'author': {'login': 'me'}, 'files': {'nodes': [{'path': 'a.cpp'}]},
+            'reviews': {'nodes': [{'state': 'CHANGES_REQUESTED', 'body': 'one', 'author': {'login': 'a'}, 'commit': None},
+                                  {'state': 'COMMENTED', 'body': '', 'author': {'login': 'silent'}, 'commit': None},
+                                  {'state': 'COMMENTED', 'body': 'mine', 'author': {'login': 'me'}, 'commit': None}]},
+            'reviewThreads': {'nodes': [{'path': 'b.cpp', 'comments': {'nodes': [{'body': 'two', 'author': {'login': 'a'}}]}},
+                                        {'path': 'c.cpp', 'comments': {'nodes': [{'body': 'three', 'author': {'login': 'b'}}]}}]}}
+
+    def test_each_reviewer_is_summarized_alone(self):
+        jobs = self.dash.summary_jobs(self.NODE)
+        self.assertEqual(list(jobs), ['intent', '@a', '@b'])
+        self.assertNotIn('hidden', jobs['intent'][2])
+        self.assertEqual(jobs['@a'][2], '[CHANGES_REQUESTED]\none\n\n[comment on b.cpp]\ntwo')
+        self.assertNotIn('two', jobs['@b'][2])
+
+    def test_summaries_are_made_once_and_only_on_a_quiet_host(self):
+        dash, made = self.dash, []
+        node = json.loads(json.dumps(self.NODE))
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(dash, 'SUMMARY_FILE', tmp + '/s.json'), \
+             mock.patch.object(dash, '_open_prs', lambda q: [node]), mock.patch.object(dash, '_ollama') as model, \
+             mock.patch.object(dash, '_log_exc'), mock.patch.object(dash, 'host_is_quiet', return_value=False) as quiet, \
+             mock.patch.object(dash, 'summarize', side_effect=lambda job: made.append(job[2]) or f'text {len(made)}') as summarize:
+            def stored():
+                return dash.pr_summary(dash._json_file(tmp + '/s.json').get('7', {}))
+            self.assertFalse(dash.update_summaries())
+            self.assertEqual((made, model.call_count), ([], 0))
+            quiet.return_value = True
+            self.assertTrue(dash.update_summaries())
+            self.assertEqual(stored(), {'intent': 'text 1', 'asked': {'a': 'text 2', 'b': 'text 3'}})
+            self.assertEqual(model.call_args[0][1]['keep_alive'], 0)   # unloaded afterwards
+            dash.update_summaries()
+            self.assertEqual(len(made), 3)
+            node['reviewThreads']['nodes'][1]['comments']['nodes'][0]['body'] = 'changed'
+            summarize.side_effect = OSError
+            dash.update_summaries()   # a failure leaves the others, and no text of an old version
+            self.assertEqual(stored(), {'intent': 'text 1', 'asked': {'a': 'text 2'}})
+            node['number'] = 8
+            dash.update_summaries()
+            self.assertEqual(list(dash._json_file(tmp + '/s.json')), ['8'])
+
+    def test_what_the_model_returns(self):
+        def reply(text, why='stop'):
+            with mock.patch.object(self.dash, '_ollama', return_value={'message': {'content': text}, 'done_reason': why}):
+                return self.dash.summarize((('s', 'a'), 'pr', 't'))
+        self.assertEqual(reply('Asked for\n two things.'), 'Asked for two things.')
+        self.assertEqual(reply('Asked for no changes; the reviewer approved it.'), 'Asked for no changes.')
+        for bad in (('', 'stop'), ('cut off', 'length')):
+            self.assertRaises(ValueError, reply, *bad)
 
     def test_the_page_offers_what_the_dispatcher_accepts(self):
         page, source = (ROOT / 'bin/admin.html').read_text(), (ROOT / 'bin/dispatch.py').read_text()
