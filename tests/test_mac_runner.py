@@ -1,8 +1,8 @@
-"""Unit tests for the MacBook Pro runner tracker in tetragon-dashboard.py.
+"""Unit tests for the backup Mac tracker in tetragon-dashboard.py.
 
 Run: python3 tests/test_mac_runner.py
 
-The invariants under test: the Mac's jobs never count against the hosted job
+The invariants under test: the backup Macs' jobs never count against the hosted job
 limit, a job that ended without a verdict is not a failure, each finished job
 is fetched once, and a job log that can't be read is retried a few times.
 """
@@ -88,6 +88,13 @@ class MacRunner(unittest.TestCase):
         again = td.mac_runner_state(api, lambda jid: self.fail('log read twice'), st, now=NOW)
         self.assertEqual(len(api.calls), 1)
         self.assertEqual(again['jobs'], st['jobs'])
+
+    def test_overlapping_jobs_count_once_as_busy(self):
+        j = lambda start, dur: {'result': 'success', 'started_at': start, 'dur': dur}
+        w = lambda *jobs: td._mac_runner_window(list(jobs), NOW, 86400)['busy_pct']
+        a, inside = j('2026-12-26T10:00:00Z', 8640), j('2026-12-26T10:10:00Z', 600)
+        self.assertEqual((w(a), w(a, a), w(inside, a)), (10.0, 10.0, 10.0))
+        self.assertEqual(w(a, j('2026-12-26T13:00:00Z', 8640)), 20.0)
 
     def test_running_job_is_refetched_until_done(self):
         api = Api({1: job(status='in_progress', concl=None, verdict=None, end=None)})

@@ -3258,11 +3258,12 @@ def fetch_main_ci(opener, hdrs, publish=None, prev=None):
         _main_ci_diag_failures.pop(jid, None)
     return out
 
-# ── The maintainer's MacBook Pro runner ─────────────────────────────────
+# ── The maintainer's backup Macs ────────────────────────────────────────
 # AetherSDR's macos-backup.yml runs the macOS build on a maintainer-owned Mac
 # when GitHub's macOS pool had no runner. Each job registers its own runner
 # under a one-use 'aether-mac-…' name and label, so the workflow's runs are the
-# machine's history. Between jobs nothing is registered: an idle Mac and one
+# Macs' history; it doesn't say which Mac ran a job. Between jobs nothing is
+# registered: an idle Mac and one
 # that is switched off look the same. Rides ring_stats['main_ci']['mac_runner'];
 # finished jobs are carried over in the main-ci.json snapshot.
 MAC_RUNNER_PREFIX = 'aether-mac-'
@@ -3327,16 +3328,16 @@ def _mac_runner_read_log(get, read_log, rec):
 
 def _mac_runner_window(jobs, now, secs):
     """Totals for jobs started in the last secs, and the share of that time
-    the Mac was busy."""
+    at least one Mac was busy."""
     out = {'jobs': 0, 'passed': 0, 'failed': 0, 'lost': 0}
-    busy, durs = 0.0, []
+    spans, durs = [], []
     for j in jobs:
         try:
             t0 = datetime.fromisoformat(j['started_at'].replace('Z', '+00:00')).timestamp()
         except (ValueError, KeyError):
             continue
         end = t0 + (j.get('dur') or 0) if j['result'] not in ('running', 'queued') else now
-        busy += max(0.0, min(end, now) - max(t0, now - secs))
+        spans.append((max(t0, now - secs), min(end, now)))
         if t0 < now - secs:
             continue
         out['jobs'] += 1
@@ -3345,11 +3346,15 @@ def _mac_runner_window(jobs, now, secs):
             out[k] += 1
         if k == 'passed':
             durs.append(j.get('dur'))
+    busy, upto = 0.0, 0.0
+    for a, b in sorted(spans):           # jobs can overlap: count each moment once
+        busy += max(0.0, b - max(a, upto))
+        upto = max(upto, b)
     return {**out, 'avg_s': _avg(durs), 'busy_pct': round(100 * busy / secs, 1)}
 
 
 def mac_runner_state(get, read_log, prev=None, now=None):
-    """The MacBook Pro runner's jobs, newest first, with 24 h and 7 d totals.
+    """The backup Macs' jobs, newest first, with 24 h and 7 d totals.
     A finished job is fetched once and then kept from prev."""
     now = now or time.time()
     done = {j['id']: j for j in (prev or {}).get('jobs') or [] if j['result'] not in ('running', 'queued')}
@@ -3357,7 +3362,7 @@ def mac_runner_state(get, read_log, prev=None, now=None):
     runs = (get(f'actions/workflows/{MAC_RUNNER_WORKFLOW}/runs?per_page=100') or {}).get('workflow_runs') or []
     live, budget = [], MAC_RUNNER_NEW_PER_POLL
     for r in sorted(runs, key=lambda x: x.get('created_at') or '', reverse=True):
-        # Any event: the workflow only runs for the Mac.
+        # Any event: the workflow only runs for the backup Macs.
         if r['id'] in done or (r.get('created_at') or '') < cut or budget <= 0:
             continue
         budget -= 1
@@ -3443,7 +3448,7 @@ ACTIVE_JOBS_RETAIN_SECS = 7 * 86400
 ACTIVE_JOBS_BUCKET_SECS = 300
 ACTIVE_JOBS_SNAPSHOT = f'{AC_STATE}/active-jobs.json'
 ACTIVE_JOBS_OS = ('linux', 'windows', 'macos')
-ACTIVE_JOBS_MACBOOK = 'macbook'   # the maintainer's own Mac: tracked, but outside the limit
+ACTIVE_JOBS_MACBOOK = 'macbook'   # the maintainer's own Macs: tracked, but outside the limit
 _active_jobs_lock = threading.Lock()
 _active_jobs_jobs = {}     # job id -> {'status','os','name','run_id','created_at','started_at','seen'}
 _active_jobs_done = {}     # job id -> when its completed event/poll arrived (out-of-order guard)
@@ -3456,7 +3461,7 @@ _active_jobs_waits = deque()     # (ts started, seconds queued, os) per job, las
 
 def _active_jobs_os(labels):
     """'linux' / 'windows' / 'macos' for a GitHub-hosted job, 'macbook' for one
-    on the MacBook Pro runner, None for any other self-hosted one. Only hosted
+    on a backup Mac, None for any other self-hosted one. Only hosted
     jobs count against the concurrency limit."""
     ls = [str(x).lower() for x in (labels or [])]
     if any(x.startswith(MAC_RUNNER_PREFIX) for x in ls):
@@ -7844,8 +7849,8 @@ body::after{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;
 <div class="x-panel" id="x-ajobs">
   <div class="x-ph"><span>Active CI jobs</span><span id="x-ajobs-src" style="text-transform:none;letter-spacing:0;font-weight:400"></span></div>
   <div id="x-ajobs-body"><div class="aj-dim">fetching&hellip;</div></div>
-  <!-- The maintainer's MacBook Pro runner (ring_stats.main_ci.mac_runner), which
-       doesn't use the hosted job slots above; click for its jobs. -->
+  <!-- The maintainer's backup Macs (ring_stats.main_ci.mac_runner), which
+       don't use the hosted job slots above; click for its jobs. -->
   <div id="x-macr" class="macr" style="display:none" onclick="showMacRunner()"></div>
   <!-- Active jobs (grey bars, dashed limit) under the agent activity line and
        run dots; drawActivity() renders it and the queue chart below, with
@@ -8353,16 +8358,16 @@ function renderActiveJobs(a){
     for(let i=0;i<((by[k]||{}).active||0);i++)cells.push([c,ajJobTip(js[i],n),ajAttr(ajJobLabel(js[i]))])}
   const free=`${lim-Math.min(act,lim)} of ${lim} job slots free`;
   let slots='';for(let i=0;i<lim;i++)slots+=i<cells.length?`<div class="aj-slot" style="background:${cells[i][0]};border-color:transparent" title="${cells[i][1]}">${cells[i][2]}</div>`:`<div class="aj-slot" title="${free}"></div>`;
-  // Jobs on the MacBook Pro runner, set apart: they don't take a slot.
+  // Jobs on the backup Macs, set apart: they don't take a slot.
   const mb=a.macbook_jobs||[];
-  mb.forEach((j,i)=>{slots+=`<div class="aj-slot" style="background:var(--cat-orange);border-color:transparent;flex-grow:2${i?'':';margin-left:10px'}" title="${ajAttr([[j.workflow,j.name].filter(Boolean).join(' / '),'MacBook Pro runner'+(j.started_at?', running '+mciDur((Date.now()-new Date(j.started_at))/1000):''),'not counted in the job limit'].join('\n')).replace(/\n/g,'&#10;')}">MacBook</div>`});
+  mb.forEach((j,i)=>{slots+=`<div class="aj-slot" style="background:var(--cat-orange);border-color:transparent;flex-grow:2${i?'':';margin-left:10px'}" title="${ajAttr([[j.workflow,j.name].filter(Boolean).join(' / '),'Backup Mac'+(j.started_at?', running '+mciDur((Date.now()-new Date(j.started_at))/1000):''),'not counted in the job limit'].join('\n')).replace(/\n/g,'&#10;')}">Backup Mac</div>`});
   const numC=act>=lim?'var(--crit)':act>=lim*0.8?'var(--warn)':'var(--ink)';
   const wait=a.oldest_queued_at?mciDur((Date.now()-new Date(a.oldest_queued_at))/1000):null;
   let h=`<div class="aj-top"><span class="aj-num" style="color:${numC}">${act}<span class="of"> / ${lim} active</span></span>`+
     (q?`<span class="aj-q">queue depth ${q}</span>${wait?`<span class="aj-dim">oldest waiting ${wait}</span>`:''}`:`<span class="aj-dim">queue empty</span>`)+`</div>`;
   h+=`<div class="aj-slots">${slots}</div>`;
   h+=`<div class="aj-leg">`+AJ_OS.map(([k,n,c])=>{const o=by[k]||{active:0,queued:0};
-    return `<span><i style="background:${c}"></i>${n} <b>${o.active}</b>${k==='macos'?` / ${a.macos_limit}`:''} active${o.queued?` &middot; <span style="color:var(--warn)">${o.queued} queued</span>`:''}</span>`}).join('')+`<span title="The maintainer's own Mac; its jobs don't count against the ${lim}-job limit"><i style="background:var(--cat-orange)"></i>MacBook Pro <b>${mb.length}</b> active</span></div>`;
+    return `<span><i style="background:${c}"></i>${n} <b>${o.active}</b>${k==='macos'?` / ${a.macos_limit}`:''} active${o.queued?` &middot; <span style="color:var(--warn)">${o.queued} queued</span>`:''}</span>`}).join('')+`<span title="The maintainer's own Macs; their jobs don't count against the ${lim}-job limit"><i style="background:var(--cat-orange)"></i>Backup Macs <b>${mb.length}</b> active</span></div>`;
   // Below the queue chart: the live 24 h stats.
   let st='';
   if(a.samples)st+=`<div class="aj-stats"><span>At the ${lim}-job limit ${ajPct(a.at_limit_pct,'var(--crit)')} of the last 24 h</span>`+
@@ -8441,10 +8446,10 @@ function renderMainCi(m){
 }
 function mciDur(s){if(s==null)return '—';s=Math.round(s);const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60;
   return h?`${h}h ${m}m`:(m?`${m}m ${String(x).padStart(2,'0')}s`:`${x}s`)}
-// The MacBook Pro runner: what it is doing, its last job, and 7-day totals.
+// The backup Macs: what they are doing, their last job, and 7-day totals.
 const MACR_ST={success:['PASS','var(--good)'],failure:['FAIL','var(--crit)'],lost:['NO RESULT','var(--warn)'],
   running:['RUNNING','var(--accent)'],queued:['STARTING','var(--accent)']};
-const MACR_IDLE='GitHub only sees this Mac while it runs a job, so idle and switched off look the same here.';
+const MACR_IDLE='GitHub only sees these Macs while they run a job, so idle and switched off look the same here.';
 let lastMacrHtml='';
 function macrLive(j){return j.result==='running'||j.result==='queued'}
 function macrWhat(j,repo){
@@ -8455,7 +8460,7 @@ function macrSince(t){return mciDur(Math.max(0,(Date.now()-new Date(t))/1000))}
 function renderMacRunner(m){
   const el=document.getElementById('x-macr'),x=m&&m.mac_runner;if(!el||!x)return;
   const js=x.jobs||[],live=js.filter(macrLive),last=js.find(j=>!macrLive(j)),w=x.week||{};
-  let h='<span class="nm">MacBook Pro runner</span>';
+  let h='<span class="nm">Backup Macs</span>';
   if(live.length)h+=live.map(j=>`<span style="color:var(--cat-orange)">${MACR_ST[j.result][0]} <b>${macrSince(j.started_at)}</b>${j.step?` &middot; ${esc(j.step)}`:''}</span>`).join('');
   else h+=`<span title="${MACR_IDLE}">No job running</span>`;
   if(last){const s=MACR_ST[last.result];h+=`<span>Last job <b style="color:${s[1]}">${s[0]}</b> ${macrWhat(last,m.repo)} &middot; ${mciDur(last.dur)} &middot; ${mciAgo(last.completed_at)}</span>`}
@@ -8474,7 +8479,7 @@ function showMacRunner(){
       `<span style="font-family:var(--mono)">${macrLive(j)?macrSince(j.started_at):mciDur(j.dur)}</span><span style="font-family:var(--mono)">${j.hit_pct!=null?j.hit_pct+'%':'—'}</span><span class="dim">${mciAgo(j.started_at)}</span><span class="dim" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${mciU(j.step||j.failed_step)}">${esc(j.step||j.failed_step||'')}</span></div>`}
   if(!js.length)h+='<p class="dim">No jobs in the last 30 days.</p>';
   h+=`</div><div class="dim" style="margin-top:12px;font-size:11px"><a href="${mciU(x.url)}" target="_blank">All macOS Backup runs &#x2197;</a> &middot; ${MACR_IDLE} "No result" means the job ended before the build could pass or fail.</div>`;
-  document.getElementById('modal-title').textContent='MacBook Pro runner';
+  document.getElementById('modal-title').textContent='Backup Macs';
   document.getElementById('modal-body').innerHTML=`<div class="mci-modal">${h}</div>`;
   document.getElementById('modal').classList.add('show');
 }
