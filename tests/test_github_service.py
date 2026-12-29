@@ -79,6 +79,31 @@ class Service(unittest.TestCase):
         self.serve(call(1, 'read_issue', issue_number=7), context={'trace_id': '../x', 'traceparent': 5})
         self.assertIsNone(json.loads((self.dir / 'mcp-audit.log').read_text())['trace_id'])
 
+    def test_only_well_formed_calls_reach_github(self):
+        bad = [call(1, 'add_labels', issue_number=7, labels=['bug', x]) for x in
+               ('aetherclaude-eligible', ' AetherClaude-Eligible ', 'no-claude', 'claude-active', 'RFC Approved')]
+        bad += [call(1, 'add_labels', issue_number=7, labels=x) for x in ('bug', [], [5], [''], ['x'] * 16)]
+        bad += [call(1, 'read_issue', issue_number=x) for x in ('7/labels', '../7', 0, -7, 1.5, None, [7, 8])]
+        bad += [call(1, 'read_issue'), call(1, 'get_check_runs', sha='main'), call(1, 'get_check_runs', sha='abcdef1/../x'),
+                call(1, 'get_ci_run_log', run_id='1?x'), call(1, 'list_pr_files', pr_number='7#')]
+        for reply, asked in zip(self.serve(*bad), bad):
+            with self.subTest(asked['params']):
+                self.assertIn('Error: BLOCKED', reply['result']['content'][0]['text'])
+        for gone in self.serve(call(1, 'close_issue', issue_number=7), call(1, 'remove_label', issue_number=7, label='bug'),
+                               call(1, 'constructor')):
+            self.assertIn('Unknown tool', gone['result']['content'][0]['text'])
+        good = [call(1, 'add_labels', issue_number=7, labels=['maintainer-review', 'New Feature', 'priority: high']),
+                call(1, 'read_issue', issue_number='7'), call(1, 'get_check_runs', sha='40a5078'),
+                call(1, 'get_check_runs', sha='a' * 40), call(1, 'get_ci_run_log', run_id=20443213344)]
+        for reply in self.serve(*good):   # turned away by the test's proxy, not before
+            self.assertIn('Proxy CONNECT 403', reply['result']['content'][0]['text'])
+        log = [json.loads(x) for x in (self.dir / 'mcp-audit.log').read_text().splitlines()]
+        self.assertIn(['maintainer-review', 'New Feature', 'priority: high'], [e['args_data'].get('labels') for e in log])
+
+    def test_an_issue_is_labelled_a_few_times_at_most(self):
+        replies = self.serve(*[call(1, 'add_labels', issue_number=7, labels=['bug'])] * 5)
+        self.assertEqual(sum('RATE LIMITED' in r['result']['content'][0]['text'] for r in replies), 1)
+
     def test_unit_keeps_the_key_from_the_agent(self):
         unit = (ROOT / 'config/systemd/ac-github@.service').read_text()
         self.assertIn('User=acgithub\n', unit)

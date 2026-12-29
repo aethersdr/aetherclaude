@@ -1711,7 +1711,7 @@ special_review() {
     # Deep thinking writes nothing to the transcript for minutes at a time.
     local CLAUDE_MAX_IDLE=1800 CLAUDE_HARD_CEILING=14400
     local REVIEW_DENY="Edit,Write,NotebookEdit,Bash(git push *),Bash(git commit *),Bash(git checkout *)" _t
-    for _t in create_pr_review comment_on_issue comment_on_discussion create_pull_request add_labels remove_label close_issue; do
+    for _t in create_pr_review comment_on_issue comment_on_discussion create_pull_request add_labels; do
         REVIEW_DENY+=",mcp__aetherclaude-github__$_t"
     done
     request="$REVIEW_REQUESTS/${number}.json"

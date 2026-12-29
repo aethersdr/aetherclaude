@@ -128,7 +128,7 @@ function audit(op, args, result) {
     const safe = String(result).replace(/ghp_[A-Za-z0-9]{36}/g,'ghp_***').replace(/ghs_[A-Za-z0-9_.-]{36,}/g,'ghs_***').replace(/eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}/g,'***jwt***').substring(0,200);
     const nums = {};
     if (typeof args === 'object' && args) {
-        for (const k of ['issue_number','pr_number','discussion_number','discussion_id','sha','run_id','max_results','query','title','head','base']) {
+        for (const k of ['issue_number','pr_number','discussion_number','discussion_id','sha','run_id','max_results','query','title','head','base','labels']) {
             if (args[k] !== undefined) nums[k] = args[k];
         }
     }
@@ -207,13 +207,38 @@ const tools = {
     list_discussions:{description:'List recent Discussions',inputSchema:{type:'object',properties:{max_results:{type:'number'}},required:[]}},
     read_discussion:{description:'Read a Discussion with comments',inputSchema:{type:'object',properties:{discussion_number:{type:'number'}},required:['discussion_number']}},
     comment_on_discussion:{description:'Reply to a Discussion',inputSchema:{type:'object',properties:{discussion_id:{type:'string'},body:{type:'string'}},required:['discussion_id','body']}},
-    add_labels:{description:'Add labels to an issue (does not remove existing labels). Pass an array of label names.',inputSchema:{type:'object',properties:{issue_number:{type:'number'},labels:{type:'array',items:{type:'string'}}},required:['issue_number','labels']}},
-    remove_label:{description:'Remove a single label from an issue',inputSchema:{type:'object',properties:{issue_number:{type:'number'},label:{type:'string'}},required:['issue_number','label']}},
-    close_issue:{description:'Close an issue. state_reason is "completed" (default) or "not_planned".',inputSchema:{type:'object',properties:{issue_number:{type:'number'},state_reason:{type:'string'}},required:['issue_number']}}
+    add_labels:{description:'Add labels to an issue (does not remove existing labels). Pass an array of label names.',inputSchema:{type:'object',properties:{issue_number:{type:'number'},labels:{type:'array',items:{type:'string'}}},required:['issue_number','labels']}}
 };
+
+// Labels that people or the harness set: they authorize work or record its state.
+const RESERVED_LABELS = new Set(['aetherclaude-eligible', 'no-claude', 'claude-active', 'awaiting-confirmation', 'rfc approved', 'tci:approved-extension']);
+const NUMBERS = ['issue_number', 'pr_number', 'discussion_number', 'run_id'];
+
+// Numbers and commits become part of a GitHub address, so they are nothing else.
+function checkArgs(name, args) {
+    const schema = Object.hasOwn(tools, name) && tools[name].inputSchema;
+    if (!schema) throw new Error(`Unknown tool: ${name}`);
+    for (const k of schema.required) if (args[k] === undefined) throw new Error(`BLOCKED: ${k} is missing`);
+    for (const k of NUMBERS) {
+        if (args[k] === undefined) continue;
+        if (!/^[1-9]\d{0,14}$/.test(String(args[k]))) throw new Error(`BLOCKED: ${k} must be a positive whole number`);
+        args[k] = Number(args[k]);
+    }
+    if (args.sha !== undefined && !/^[0-9a-f]{7,40}$/i.test(String(args.sha))) throw new Error('BLOCKED: sha must be a commit ID');
+    if (name === 'add_labels') {
+        const l = args.labels;
+        if (!Array.isArray(l) || !l.length || l.length > 15 || !l.every(x => typeof x === 'string' && x.trim() && x.length <= 50))
+            throw new Error('BLOCKED: labels must be a list of 1 to 15 label names');
+        const reserved = l.filter(x => RESERVED_LABELS.has(x.normalize('NFKC').trim().toLowerCase()));
+        if (reserved.length) throw new Error(`BLOCKED: only a maintainer or the harness sets ${reserved.join(', ')}. Nothing was added; call again without it.`);
+        reserveRate([[`lb_${args.issue_number}`, 4], ['lbg', 100]])();
+    }
+}
 
 async function handleToolCall(name, args) {
     try {
+        args = args || {};
+        checkArgs(name, args);
         const t = await getAppToken(), env = loadEnv();
         let result;
         switch(name) {
@@ -259,8 +284,6 @@ async function handleToolCall(name, args) {
         case 'read_discussion': { const[o,r]=UPSTREAM_REPO.split('/'); const g=await ghGQL(`query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){discussion(number:$n){id number title body author{login}createdAt category{name}locked comments(first:50){nodes{id body author{login}createdAt}}}}}`,{o,r,n:args.discussion_number},t); const d=g.data?.repository?.discussion; if(!d)throw new Error(`Discussion #${args.discussion_number} not found`); result=JSON.stringify({id:d.id,number:d.number,title:d.title,body:d.body,author:d.author?.login,category:d.category?.name,locked:d.locked,created_at:d.createdAt,comments:(d.comments?.nodes||[]).map(c=>({id:c.id,author:c.author?.login,body:c.body,created_at:c.createdAt}))}); break; }
         case 'comment_on_discussion': { const rlDC=reserveRate([[`dc_${args.discussion_id}`,4],['dcg',10]]); const bodyDC=attachCostFooter(args.body,'discussion_comment',`discussion:${args.discussion_id}`); validateContent(bodyDC); rlDC(); const g=await ghGQL(`mutation($id:ID!,$b:String!){addDiscussionComment(input:{discussionId:$id,body:$b}){comment{id url}}}`,{id:args.discussion_id,b:bodyDC},t); const c=g.data?.addDiscussionComment?.comment; if(!c)throw new Error(g.errors?.map(e=>e.message).join('; ')||'GraphQL error'); backfillCostUrl(`discussion:${args.discussion_id}`,c.url||''); result=JSON.stringify({id:c.id,url:c.url}); break; }
         case 'add_labels': { const r=await ghAPI('POST',`/repos/${UPSTREAM_REPO}/issues/${args.issue_number}/labels`,{labels:args.labels},t); result=JSON.stringify(Array.isArray(r)?r.map(l=>l.name):r); break; }
-        case 'remove_label': { const r=await ghAPI('DELETE',`/repos/${UPSTREAM_REPO}/issues/${args.issue_number}/labels/${encodeURIComponent(args.label)}`,null,t); result=JSON.stringify(Array.isArray(r)?r.map(l=>l.name):r); break; }
-        case 'close_issue': { const sr=args.state_reason||'completed'; const i=await ghAPI('PATCH',`/repos/${UPSTREAM_REPO}/issues/${args.issue_number}`,{state:'closed',state_reason:sr},t); result=JSON.stringify({number:i.number,state:i.state,state_reason:i.state_reason}); break; }
         default: throw new Error(`Unknown tool: ${name}`);
         }
         audit(name,args,result); return {content:[{type:'text',text:result}]};
