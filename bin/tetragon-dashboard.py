@@ -4750,17 +4750,14 @@ def summarize(job):
     return out[:700]
 
 
-def host_is_quiet():
-    """No debug build is running and there is memory to spare."""
-    units = subprocess.run(['systemctl', 'list-units', 'ac-check@*', 'ac-build.service', '--state=active,activating,reloading',
-                            '--no-legend', '--plain', '--no-pager'], capture_output=True, text=True, check=True, timeout=10).stdout
+def host_has_room():
+    """Is there memory for the model (about 6 GB) beside the builds and agent runs?"""
     with open('/proc/meminfo') as f:
-        free = int(re.search(r'MemAvailable:\s+(\d+)', f.read())[1])
-    return not units.strip() and free > 16 * 1024 * 1024
+        return int(re.search(r'MemAvailable:\s+(\d+)', f.read())[1]) > 24 * 1024 * 1024
 
 
 def update_summaries():
-    """Summarize what changed. Returns False if it stopped because a build started."""
+    """Summarize what changed. Returns False if it stopped because memory ran short."""
     todo = {n['number']: {name: (summary_key(job), job) for name, job in summary_jobs(n).items()} for n in _open_prs(SUMMARY_QUERY)}
     have, used = _json_file(SUMMARY_FILE), False
     # Texts of closed PRs and of older versions go.
@@ -4772,7 +4769,7 @@ def update_summaries():
             for name, (key, job) in jobs.items():
                 if name in keep[str(pr)]:
                     continue
-                if not host_is_quiet():
+                if not host_has_room():
                     return False
                 used = True
                 try:
@@ -4803,7 +4800,7 @@ def _save_summaries(data):
 def summary_worker():
     while True:
         try:
-            if host_is_quiet():
+            if host_has_room():
                 update_summaries()
         except Exception as e:
             _log_exc('summaries', e, every=600)
