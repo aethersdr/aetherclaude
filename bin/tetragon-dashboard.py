@@ -4559,6 +4559,7 @@ def admin_sign_out(cookies):
 
 ADMIN_QUERY = '''query($c:String){repository(owner:"aethersdr",name:"AetherSDR"){pullRequests(states:OPEN,first:50,after:$c,
 orderBy:{field:CREATED_AT,direction:DESC}){pageInfo{hasNextPage endCursor} nodes{number title url isDraft headRefOid createdAt updatedAt
+isCrossRepository maintainerCanModify headRefName headRepository{nameWithOwner}
 body additions deletions changedFiles mergeable reviewDecision author{login avatarUrl(size:112)} autoMergeRequest{enabledAt}
 labels(first:20){nodes{name}} commits(last:1){totalCount nodes{commit{statusCheckRollup{state
 contexts(first:1){checkRunCountsByState{state count} statusContextCountsByState{state count}}}}}}
@@ -4660,6 +4661,8 @@ def _admin_pr(n):
         'activity': sorted((_pr_activity(e) for e in n['timelineItems']['nodes'] if e.get('__typename')),
                            key=lambda e: e['at'] or '', reverse=True),
         'threads': sum(not t['isResolved'] for t in n['reviewThreads']['nodes']),
+        'branch': f"{(n['headRepository'] or {}).get('nameWithOwner', 'a deleted fork')}:{n['headRefName']}",
+        'can_push': bool(n['headRepository']) and (not n['isCrossRepository'] or n['maintainerCanModify']),
         'blocked': 'Draft' if n['isDraft'] else "AetherClaude's own PR" if author in ('AetherClaude', 'aethersdr-agent') else None,
     }
     return {**p, 'stage': pr_stage(p)}
@@ -4836,10 +4839,11 @@ def special_review_state(number, now=None):
     asked = _asked_review(number)
     if not asked:
         return None
-    out = {k: asked.get(k) for k in ('id', 'sha', 'model', 'effort', 'merge', 'dismiss', 'at', 'trace_id')}
+    out = {k: asked.get(k) for k in ('id', 'sha', 'model', 'effort', 'merge', 'dismiss', 'fix', 'at', 'trace_id')}
     result, failed = _json_file(f'{REVIEW_RESULTS}/{number}.json'), _json_file(base + '.failed.json')
     if result.get('id') == asked['id']:
-        return {**out, 'state': result['state'], 'message': result['message'], 'url': result.get('url')}
+        return {**out, 'state': result['state'], 'message': result['message'], 'url': result.get('url'),
+                'head': result.get('head') or asked['sha']}
     if failed.get('id') == asked['id']:
         return {**out, 'state': 'failed', 'message': failed['message']}
     now = now or time.time()
@@ -4888,7 +4892,7 @@ def past_special_reviews():
                 try:
                     d = json.loads(line)
                     if d['action'] == 'result':
-                        found.setdefault(d['pr'], []).insert(0, {k: d.get(k) for k in ('id', 'at', 'sha', 'state', 'url')})
+                        found.setdefault(d['pr'], []).insert(0, {k: d.get(k) for k in ('id', 'at', 'sha', 'state', 'url', 'head')})
                 except (ValueError, KeyError, TypeError):
                     pass
     except OSError:
@@ -4914,7 +4918,7 @@ AUDIT_LOGS = {'passkey': '/var/log/ac-dispatch/passkey.jsonl', 'review-post': '/
 _AUDIT_STEPS = {
     'addPullRequestReview': 'post review', 'dismissPullRequestReview': 'dismiss change request',
     'resolveReviewThread': 'resolve thread', 'enablePullRequestAutoMerge': 'arm auto-merge',
-    'mergePullRequest': 'merge',
+    'mergePullRequest': 'merge', 'createCommitOnBranch': 'commit nit fixes',
 }
 
 
@@ -4923,7 +4927,8 @@ def audit_text(d):
     action, key, pr = d.get('action'), f"{d.get('key')}{' (' + str(d['name']) + ')' if d.get('name') else ''}", f"PR #{d.get('pr')} at {str(d.get('sha'))[:10]}"
     if action == 'review':
         return (f"Passkey {key} approved a special review of {pr} ({d.get('model')}, {d.get('effort')}, "
-                f"auto-merge {'on' if d.get('merge') else 'off'}, dismissing change requests {'on' if d.get('dismiss') else 'off'})")
+                f"auto-merge {'on' if d.get('merge') else 'off'}, dismissing change requests {'on' if d.get('dismiss') else 'off'}, "
+                f"fixing nits {'on' if d.get('fix') else 'off'})")
     if action == 'verdict':
         items = d.get('items') or []
         return (f"Verdict on {pr}: {len(d.get('blockers') or [])} blocker(s), "
@@ -4932,6 +4937,7 @@ def audit_text(d):
         text = f"{pr}: {_AUDIT_STEPS.get(d.get('step'), d.get('step'))}"
         text += f" {d['event']}" if d.get('event') else ''
         text += f" by {d['by']}" if d.get('by') else ''
+        text += f" as {d['commit'][:10]}" if d.get('commit') else ''
         text += f" at {d['where']}" if d.get('where') else ''
         text += f". {d['evidence']}" if d.get('evidence') else ''
         return text + (f" ERROR: {d['error']}" if d.get('error') else '')
@@ -5045,7 +5051,7 @@ def _record_special_review(request, payload):
     os.makedirs(folder, mode=0o755, exist_ok=True)
     os.chmod(folder, 0o755)
     trace_id = str(uuid.uuid4())
-    asked = {**{k: asked[k] for k in ('pr', 'sha', 'model', 'effort', 'merge')}, 'dismiss': asked.get('dismiss', False),
+    asked = {**{k: asked[k] for k in ('pr', 'sha', 'model', 'effort', 'merge')}, 'dismiss': asked.get('dismiss', False), 'fix': asked.get('fix', False),
              'id': hashlib.sha256(payload.encode()).hexdigest()[:16], 'at': int(time.time()), 'trace_id': trace_id}
     # The run starts on trace-id, so that one goes last.
     for path, text in ((f'{folder}/{number}.json', json.dumps(asked)),
@@ -5057,7 +5063,8 @@ def _record_special_review(request, payload):
     with lock:
         append_event({'time': now_utc_iso(), 'type': 'WEBHOOK', 'uid': 0, 'binary': 'trigger',
                       'args': f"Special review of PR #{number} started from the admin console ({asked['model']}, {asked['effort']}, "
-                              f"auto-merge {'on' if asked['merge'] else 'off'}, dismissing change requests {'on' if asked['dismiss'] else 'off'})",
+                              f"auto-merge {'on' if asked['merge'] else 'off'}, dismissing change requests {'on' if asked['dismiss'] else 'off'}, "
+                              f"fixing nits {'on' if asked['fix'] else 'off'})",
                       'policy': '', 'is_agent': True, 'source': 'webhook', 'trace_id': trace_id})
 
 

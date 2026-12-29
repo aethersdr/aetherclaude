@@ -243,16 +243,18 @@ def about(data, cred):
 
 
 def review_request(text):
-    """The PR, commit, model and effort of a special review, and whether it may merge
-    and dismiss other people's change requests."""
+    """The PR, commit, model and effort of a special review, and whether it may merge,
+    dismiss other people's change requests and commit fixes for its nits."""
     r = json.loads(decode(text))
     if isinstance(r, dict):
         r.setdefault('dismiss', False)
+        r.setdefault('fix', False)
     if (not isinstance(r, dict) or type(r.get('pr')) is not int or not 0 < r['pr'] < 10**9
             or not re.fullmatch(r'[0-9a-f]{40}', str(r.get('sha')))
-            or type(r.get('merge')) is not bool or type(r['dismiss']) is not bool or r.get('model') not in REVIEW_MODELS or r.get('effort') not in REVIEW_EFFORTS):
+            or type(r.get('merge')) is not bool or type(r['dismiss']) is not bool or type(r['fix']) is not bool
+            or r.get('model') not in REVIEW_MODELS or r.get('effort') not in REVIEW_EFFORTS):
         raise ValueError('invalid review request')
-    return {k: r[k] for k in ('pr', 'sha', 'model', 'effort', 'merge', 'dismiss')}
+    return {k: r[k] for k in ('pr', 'sha', 'model', 'effort', 'merge', 'dismiss', 'fix')}
 
 
 def active(unit):

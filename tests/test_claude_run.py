@@ -237,7 +237,7 @@ class OwnRepository(unittest.TestCase):
         service.copy = {'cwd': str(self.own), 'copy': self.request}
         service.send = lambda kind, data: work.update({kind.decode(): work[kind.decode()] + data})
         service.send_work()
-        claude_run.take(str(self.wt), self.request['main'], {**work, **changes})
+        claude_run.take(str(self.wt), self.request['base'], {**work, **changes})
 
     def test_commits_and_loose_changes_come_back(self):
         (self.wt / 'before').write_text('from an earlier attempt')
@@ -257,6 +257,18 @@ class OwnRepository(unittest.TestCase):
         self.assertEqual(self.git(self.wt, 'status', '--porcelain').split('\n'), ['M file', '?? before', '?? new'])
         self.assertEqual((self.wt / 'new').read_bytes(), bytes(range(256)))
         self.assertEqual(self.git(self.repo, 'for-each-ref', 'refs/ac'), '')
+
+    def test_work_on_a_head_without_mains_latest_commits(self):
+        (self.repo / 'later').write_text('x')
+        self.git(self.repo, 'add', 'later')
+        self.git(self.repo, 'commit', '-qm', 'later on main')
+        self.build()
+        head = self.git(self.wt, 'rev-parse', 'HEAD')
+        self.assertEqual((self.request['base'], self.request['main'] == head), (head, False))
+        (self.own / 'file').write_text('fixed\n')
+        self.git(self.own, 'commit', '-qam', 'the fix')
+        self.back()
+        self.assertEqual(self.git(self.wt, 'log', '--format=%s', head + '..HEAD'), 'the fix')
 
     def test_a_second_session_continues_and_may_rewrite(self):
         self.build()

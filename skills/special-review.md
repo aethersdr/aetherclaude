@@ -38,9 +38,13 @@ outside the two parts is dropped.
 </review-body>
 
 ```review-verdict
-{"decision": "approve", "blockers": [], "items": [{"id": "R1", "resolved": true, "evidence": "one or two sentences with file:line"}]}
+{"decision": "approve", "blockers": [], "items": [{"id": "R1", "resolved": true, "evidence": "one or two sentences with file:line"}], "nits": []}
 ```
 
 `blockers` holds one line per blocker in your body. `items` holds every item
 above exactly once, and is empty when there are none. The evidence is published
-with the verdict.
+with the verdict. `nits` holds one line, with file:line, per finding in your body
+that doesn't block and that a small, safe edit to a file this PR already changes
+would settle: a wrong comment, a misleading name, a missing `const`, an untested
+branch in a test the PR touches. Leave out anything that changes what the PR
+does, needs a decision or is a matter of taste.

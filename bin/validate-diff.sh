@@ -7,6 +7,8 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/ac-host.sh"
 
 WORKSPACE="${1:-.}"
+# What the change is compared with.
+export DIFF_BASE="${DIFF_BASE:-main}"
 LOGFILE="$AC_LOGS/validation.log"
 
 cd "$WORKSPACE"
@@ -44,8 +46,8 @@ bgrep() { LC_ALL=C grep -a "$@"; }
 # Get list of changed files
 CHANGED_LIST=$(mktemp)
 trap 'rm -f "$CHANGED_LIST"' EXIT
-if ! git diff --name-only --no-renames -z main > "$CHANGED_LIST" 2>/dev/null \
-   || ! DIFF_CONTENT=$(git diff "${WHOLE_DIFF[@]}" main 2>/dev/null | tr -d '\0'); then
+if ! git diff --name-only --no-renames -z "$DIFF_BASE" > "$CHANGED_LIST" 2>/dev/null \
+   || ! DIFF_CONTENT=$(git diff "${WHOLE_DIFF[@]}" "$DIFF_BASE" 2>/dev/null | tr -d '\0'); then
     log "BLOCKED: the change could not be read"
     exit 1
 fi
