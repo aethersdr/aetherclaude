@@ -64,6 +64,24 @@ class Sync(unittest.TestCase):
         self.assertEqual(p.wait(timeout=60), 1)
         self.assertEqual((self.dir / 'log').read_text(), 'ERROR: git fetch failed\n')
 
+    def test_a_pr_checkout_ignores_other_fetches(self):
+        origin, ws = self.dir / 'origin', self.dir / 'ws'
+        git('checkout', '-q', '-b', 'pr', cwd=origin)
+        (origin / 'f').write_text('pr')
+        git('commit', '-q', '-am', 'pr', cwd=origin)
+        want = git('rev-parse', 'HEAD', cwd=origin)
+        git('update-ref', 'refs/pull/7/head', want, cwd=origin)
+        # Another run fetches main between this run's fetch and its checkout.
+        script = '''set -euo pipefail
+git() { case " $* " in *" worktree add "*) command git -C "$WORKSPACE" fetch -q origin main;; esac; command git "$@"; }
+''' + shell_function('checkout_pr') + '''checkout_pr 7 "$OUT/pr-7"; git -C "$OUT/pr-7" rev-parse HEAD
+checkout_pr 8 "$OUT/pr-8" || echo missing; git -C "$WORKSPACE" for-each-ref refs/ac
+'''
+        done = subprocess.run(['bash', '-c', script], capture_output=True, text=True, timeout=60,
+                              env={'PATH': '/usr/bin:/bin', 'HOME': str(self.dir), 'WORKSPACE': str(ws), 'OUT': str(self.dir)})
+        self.assertEqual((done.returncode, done.stdout), (0, f'{want}\nmissing\n'), done.stderr)
+        self.assertNotIn(' FETCH_HEAD', (ROOT / 'bin/run-agent.sh').read_text().replace('FETCH_HEAD included', ''))
+
 
 if __name__ == '__main__':
     unittest.main()
