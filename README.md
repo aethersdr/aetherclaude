@@ -209,7 +209,11 @@ owners and the last use, `--name-passkey ID NAME` records an owner,
 
 The admin console at `/admin` opens only after signing in with an approved
 passkey; a sign-in lasts 12 hours, or until the dashboard restarts. It lists AetherSDR's open PRs and starts special
-reviews with the same passkeys. A special review ends in an approval or a change
+reviews with the same passkeys. The cards at the top count the open PRs, those
+needing review (not a draft, no approval, no standing change request), those with
+changes requested, and those ready to approve (needing review, checks passed, no
+conflicts, no open threads). A PR's row opens to its author, description, activity,
+heads and special reviews. A special review ends in an approval or a change
 request, posted by the `AetherClaude` account; see `bin/post_review.py`. An
 approval also resolves open threads. Two choices are off unless switched on for
 the review. One dismisses other people's change requests; without it, a clean

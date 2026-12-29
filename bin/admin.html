@@ -2,97 +2,198 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>AetherClaude Admin Console</title>
 <style>
-:root{--bg:#060b13;--bg-2:#0e1a2a;--panel:rgba(18,34,56,.55);--ink:#eaf2fb;--ink-soft:#c4d4e8;--muted:#8598b4;--line:rgba(120,165,210,.12);--line-hi:rgba(120,190,230,.28);--accent:#3aa7ff;--accent-bright:#5de3ff;--good:#35b97e;--warn:#d6a23c;--crit:#f0687f;--sans:-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,Roboto,sans-serif}
+/* The look of the contributor logbook (leaderboard.html). */
+:root{--bg:#060b13;--bg-1:#0a121e;--bg-2:#0e1a2a;--ink:#eaf2fb;--ink-soft:#c4d4e8;--muted:#8598b4;--line:rgba(120,165,210,.12);--line-hi:rgba(120,190,230,.28);--accent:#3aa7ff;--accent-bright:#5de3ff;--cyan:#5de3ff;--aqua:#8ef7e6;--good:#35b97e;--warn:#d6a23c;--crit:#f0687f;--gold:#e0b84a;
+--grad:linear-gradient(100deg,#3aa7ff 0%,#5de3ff 42%,#8ef7e6 100%);--shadow:0 24px 60px -20px rgba(0,0,0,.75);
+--sans:-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,Roboto,sans-serif;--mono:'SF Mono','JetBrains Mono','Fira Code',ui-monospace,Menlo,monospace}
 *{box-sizing:border-box;margin:0;padding:0}
-body{background:var(--bg);color:var(--ink-soft);font:13px/1.45 var(--sans);padding:24px 16px}
-.wrap{max-width:1280px;margin:0 auto}
-a{color:var(--accent-bright);text-decoration:none}a:hover{text-decoration:underline}
-h1{font-size:20px;font-weight:400;color:var(--accent-bright)}
-.sub{color:var(--muted);margin-top:4px;max-width:80ch}
-.bar{display:flex;flex-wrap:wrap;gap:12px;align-items:end;margin:18px 0 12px}
-label{display:grid;gap:4px;font-size:11px;color:var(--muted)}
-select,input,button{font:inherit;background:var(--bg-2);color:var(--ink);border:1px solid var(--line-hi);border-radius:8px;padding:7px 11px}
-button{cursor:pointer}button:hover:not(:disabled){border-color:var(--accent)}button:disabled{opacity:.45;cursor:default}
-button.go{background:#1668a8;border-color:#1668a8;color:#fff}
+body{background:var(--bg);color:var(--ink-soft);font:13px/1.5 var(--sans);padding:24px 16px;-webkit-font-smoothing:antialiased;overflow-x:hidden}
+body::before{content:"";position:fixed;inset:0;z-index:-2;pointer-events:none;background:radial-gradient(1100px 620px at 72% -8%,rgba(58,167,255,.16),transparent 60%),radial-gradient(900px 560px at 12% 4%,rgba(123,242,220,.10),transparent 55%),linear-gradient(180deg,#060b13 0%,#05090f 100%)}
+body::after{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;background-image:linear-gradient(rgba(120,170,210,.035) 1px,transparent 1px),linear-gradient(90deg,rgba(120,170,210,.035) 1px,transparent 1px);background-size:64px 64px;-webkit-mask-image:radial-gradient(1200px 800px at 50% -5%,#000 0%,transparent 75%);mask-image:radial-gradient(1200px 800px at 50% -5%,#000 0%,transparent 75%)}
+.wrap{max-width:1200px;margin:0 auto}
+a{color:var(--accent-bright);text-decoration:none}a:hover{color:var(--aqua);text-decoration:underline}
 :focus-visible{outline:2px solid var(--accent-bright);outline-offset:2px}
-.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow-x:auto}
-table{width:100%;border-collapse:collapse;min-width:940px}
-th{font-size:11px;font-weight:500;color:var(--muted);text-align:left;padding:10px;border-bottom:1px solid var(--line)}
-td{padding:10px;border-bottom:1px solid var(--line);vertical-align:top}
-tr:last-child td{border-bottom:0}
-.t{color:var(--ink)}.m{color:var(--muted);font-size:12px}
-.good{color:var(--good)}.warn{color:var(--warn)}.crit{color:var(--crit)}
-#msg{min-height:1.5em;margin-bottom:8px;color:var(--ink)}
-dialog{margin:auto;max-width:520px;background:#0b1624;color:var(--ink-soft);border:1px solid var(--line-hi);border-radius:14px;padding:20px}
-dialog::backdrop{background:rgba(0,0,0,.6)}dialog h2{font-size:16px;font-weight:500;color:var(--ink);margin-bottom:10px}
-dialog p{margin-bottom:10px}details{margin-top:18px}summary{cursor:pointer;color:var(--accent-bright)}details p{margin:8px 0}#log td:first-child{white-space:nowrap}.check{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--ink);margin-bottom:4px}.check input{width:16px;height:16px;accent-color:#3aa7ff}.pick{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:14px 0}.acts{display:flex;gap:10px;justify-content:flex-end;margin-top:14px}
+.top{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap}.top nav{display:flex;gap:16px;align-items:baseline;font-size:12px}
+h1{font-size:24px;font-weight:700;letter-spacing:-.02em;background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent}
+.sub{color:var(--muted);margin-top:4px;max-width:90ch}
+.good{color:var(--good)}.warn{color:var(--warn)}.crit{color:var(--crit)}.m{color:var(--muted)}.t{color:var(--ink)}
+.mono{font-family:var(--mono);font-size:12px}
+#msg{min-height:1.5em;margin:10px 0;color:var(--ink)}
+/* Hero cards: each one also filters the table. */
+.heroes{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin-top:18px}
+.hero{--c:93,227,255;font:inherit;color:inherit;text-align:left;cursor:pointer;border:1px solid var(--line);border-radius:16px;padding:16px 20px;background:radial-gradient(420px 180px at 12% 0%,rgba(var(--c),.13),transparent 65%),linear-gradient(180deg,rgba(255,255,255,.03),rgba(255,255,255,.005)),var(--bg-1);transition:transform .2s ease,border-color .2s ease,box-shadow .2s ease}
+.hero:hover{transform:translateY(-3px);border-color:var(--line-hi);box-shadow:0 22px 50px -28px rgba(50,160,220,.5)}
+.hero[aria-pressed=true]{border-color:rgba(var(--c),.75);box-shadow:0 0 0 1px rgba(var(--c),.45)}
+.hero span{display:block}.hero .k{font-size:11px;font-weight:600;letter-spacing:.4px;text-transform:uppercase;color:var(--muted)}
+.hero .big{font-size:40px;line-height:1.15;font-weight:700;color:rgb(var(--c));font-variant-numeric:tabular-nums;margin:2px 0}
+.hero .d{font-size:12px;color:var(--muted)}
+.h-review{--c:214,162,60}.h-changes{--c:240,104,127}.h-ready{--c:53,185,126}
+.panel{border:1px solid var(--line);border-radius:16px;padding:14px 16px;margin-bottom:14px;background:radial-gradient(800px 260px at 85% 0%,rgba(58,167,255,.08),transparent 60%),linear-gradient(180deg,rgba(255,255,255,.025),rgba(255,255,255,.005)),var(--bg-1);box-shadow:var(--shadow)}
+.ph,.ph2{font-size:12px;font-weight:600;letter-spacing:.4px;color:var(--muted);text-transform:uppercase;margin-bottom:10px}
+.ph{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.ph .hint{margin-left:auto;text-transform:none;letter-spacing:0;font-weight:400}.ph2{font-size:11px;margin-bottom:6px}
+#find{font:12px var(--sans);height:26px;width:220px;padding:0 12px;color:var(--ink);background:rgba(58,167,255,.05);border:1px solid var(--line-hi);border-radius:100px}#find::placeholder{color:var(--muted)}
+.tab{font:12px var(--sans);background:rgba(58,167,255,.05);border:1px solid var(--line-hi);color:var(--ink-soft);border-radius:100px;padding:5px 14px;cursor:pointer}
+.tab:hover:not(:disabled){border-color:var(--cyan);color:var(--ink)}
+.go{font:600 13px var(--sans);background:var(--grad);border:0;color:#041019;border-radius:100px;padding:9px 20px;cursor:pointer;box-shadow:0 10px 26px -12px rgba(70,190,240,.7)}
+button:disabled{opacity:.4;cursor:default;box-shadow:none}
+table{width:100%;border-collapse:collapse}
+th{font-size:11px;font-weight:500;color:var(--muted);text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+td{padding:9px 8px;border-bottom:1px solid var(--line);vertical-align:middle}
+tr.row{cursor:pointer}tr.row td{transition:background .15s}tr.row:hover td{background:rgba(93,227,255,.045)}
+tr.row.on td{background:rgba(93,227,255,.07);border-bottom-color:transparent}tr.row.on td:first-child{box-shadow:inset 3px 0 0 var(--accent-bright)}
+.c-author{width:180px}.c-checks{width:150px}.c-review{width:240px}
+.who{display:flex;align-items:center;gap:8px;min-width:0}.who img{width:24px;height:24px;border-radius:50%}.who b{color:var(--ink);font-weight:600;overflow-wrap:anywhere}
+.open{all:unset;cursor:pointer;color:var(--ink);overflow-wrap:anywhere}.open:focus-visible{outline:2px solid var(--accent-bright);outline-offset:3px;border-radius:3px}
+.open::before{content:"";display:inline-block;margin-right:8px;border:4px solid transparent;border-left:5px solid var(--muted);border-right:0;transition:transform .15s}.open[aria-expanded=true]::before{transform:rotate(90deg)}
+.open .no{color:var(--accent-bright);font-family:var(--mono);font-size:12px;margin-right:6px}
+.chip{display:inline-block;font-size:10px;border:1px solid var(--line-hi);border-radius:20px;padding:1px 8px;color:var(--ink-soft)}.chips{display:flex;flex-wrap:wrap;gap:5px;margin-top:8px}
+.st{display:inline-block;font-size:11px;font-weight:600;border:1px solid currentColor;border-radius:20px;padding:1px 9px;white-space:nowrap}
+.note{font-size:12px;margin-top:2px}
+tr.ev td{background:rgba(6,11,19,.55);padding:14px 16px 16px}
+.exp{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:14px}
+.card{border:1px solid var(--line-hi);border-radius:12px;padding:14px 16px;font-size:12px;background:radial-gradient(500px 200px at 0% 0%,rgba(123,242,220,.07),transparent 60%),linear-gradient(180deg,rgba(255,255,255,.03),rgba(255,255,255,.005)),var(--bg-2)}
+.card p{margin-bottom:10px;max-width:75ch;overflow-wrap:anywhere}.card .intent{font-size:13px;color:var(--ink)}
+.hd{display:flex;gap:12px;align-items:center}.hd img{width:52px;height:52px;border-radius:50%;box-shadow:0 0 0 3px rgba(93,227,255,.10),0 0 20px rgba(93,227,255,.25)}
+.nm{font-size:17px;font-weight:600;color:var(--ink);line-height:1.2}.call{font-family:var(--mono);font-weight:700;color:var(--gold)}
+.stats{margin:12px 0;display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+.stat{border:1px solid var(--line);border-radius:8px;padding:6px 4px;text-align:center;background:var(--bg-1)}.stat b{display:block;font-family:var(--mono);font-size:15px;color:var(--ink)}.stat span{font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.3px}
+.facts{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:5px 14px}.facts dt{color:var(--muted)}.facts dd{overflow-wrap:anywhere}
+.log{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:3px 12px;max-height:210px;overflow-y:auto;scrollbar-width:thin}.log>span{overflow-wrap:anywhere}
+.sect{margin-top:14px}
+.special{grid-column:1/-1;display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:14px 32px}
+#ctl{display:grid;gap:10px;align-content:start}#ctl .pick{display:flex;flex-wrap:wrap;gap:12px}
+#ctl label.sel{display:grid;gap:4px;font-size:11px;color:var(--muted)}
+select{font:13px var(--sans);background:var(--bg-1);color:var(--ink);border:1px solid var(--line-hi);border-radius:8px;padding:6px 10px}
+.check{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--ink)}.check input{width:16px;height:16px;accent-color:#3aa7ff}.why{margin:1px 0 0 24px;color:var(--muted)}
+.act{display:flex;flex-wrap:wrap;align-items:center;gap:12px}
+summary{cursor:pointer;color:var(--accent-bright)}details p{margin:8px 0}#log td{font-size:12px}#log td:first-child{white-space:nowrap}
+@media (max-width:900px){.heroes{grid-template-columns:repeat(2,minmax(0,1fr))}.exp,.special{grid-template-columns:minmax(0,1fr)}}
+@media (max-width:700px){#prs thead{display:none}#prs tr.row{display:grid;grid-template-columns:1fr 1fr;border-bottom:1px solid var(--line);padding:6px 0}#prs tr.row td{display:block;border:0;width:auto;padding:4px 6px}#prs tr.row .c-author,#prs tr.row .c-title{grid-column:1/-1}#prs tr.ev,#prs tr.ev td{display:block}#prs tr.ev td{padding:8px 0}.hero{padding:12px 14px}.hero .big{font-size:30px}.panel{padding:12px 10px}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}.hero:hover{transform:none}}
 </style></head><body><div class="wrap">
-<h1>AetherClaude Admin Console</h1>
-<p class="sub">Open AetherSDR pull requests. A special review can approve a PR or request changes. Each one needs your passkey and covers only the version shown here, so start it again after new commits.</p>
-<div class="bar">
-<label>Find<input id="find" type="search" placeholder="Number, title or author"></label>
-<button id="refresh">Refresh</button><button id="out">Sign out</button>
-</div>
+<div class="top"><h1>AetherClaude Admin Console</h1><nav><a href="/leaderboard">Contributor logbook</a><a href="/">Dashboard</a><button id="out" class="tab">Sign out</button></nav></div>
+<p class="sub">Open AetherSDR pull requests. Choose a row for its details and to start a special review.</p>
+<div class="heroes" id="heroes"></div>
 <p id="msg" role="status"></p>
-<div class="panel"><table><thead><tr><th>Pull request</th><th>Checks</th><th>Reviews</th><th>Special review</th><th></th></tr></thead><tbody id="rows"><tr><td colspan="5">Loading…</td></tr></tbody></table></div>
-<details id="audit"><summary>Audit log</summary>
+<div class="panel"><div class="ph"><span id="shown">Pull requests</span><input id="find" type="search" placeholder="Number, title or author" aria-label="Find a pull request"><button id="refresh" class="tab">Refresh</button></div>
+<table id="prs"><thead><tr><th class="c-author">Author</th><th>Pull request</th><th class="c-checks">Checks</th><th class="c-review">Review</th></tr></thead><tbody id="rows"><tr><td colspan="4" class="m">Loading…</td></tr></tbody></table></div>
+<details id="audit" class="panel"><summary>Audit log</summary>
 <p class="m">Sign-ins, passkey changes, reviews and everything the reviewer account did on GitHub, newest first.</p>
-<div class="panel"><table><tbody id="log"></tbody></table></div></details>
-<dialog id="ask"><h2 id="ask-t"></h2><p id="ask-d"></p>
+<table><tbody id="log"></tbody></table></details>
+<div id="spare" hidden><div id="ctl">
 <div class="pick">
-<label>Model<select id="model"><option value="claude-opus-5-6">Opus 5.6</option><option value="claude-fable-5-2">Fable 5.2</option></select></label>
-<label>Effort<select id="effort"><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="xhigh">Extra high</option><option value="max">Max</option></select></label>
+<label class="sel">Model<select id="model"><option value="claude-opus-5-6">Opus 5.6</option><option value="claude-fable-5-2">Fable 5.2</option></select></label>
+<label class="sel">Effort<select id="effort"><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="xhigh">Extra high</option><option value="max">Max</option></select></label>
 </div>
-<p>If nothing is left to fix, AetherClaude approves and resolves the open threads. Otherwise it requests changes and lists what is open.</p>
-<label class="check"><input id="dismiss" type="checkbox"> Dismiss other people's change requests on approval</label>
-<p id="dismiss-d" class="m"></p>
-<label class="check"><input id="merge" type="checkbox"> Arm auto-merge after an approval</label>
-<p id="merge-d" class="m"></p>
-<div class="acts"><button id="ask-no">Cancel</button><button id="ask-yes" class="go">Start with passkey</button></div></dialog>
+<div><label class="check"><input id="dismiss" type="checkbox"> Dismiss blocking reviews that are resolved</label><p id="dismiss-d" class="why"></p></div>
+<div><label class="check"><input id="merge" type="checkbox"> Arm auto-merge after an approval</label><p id="merge-d" class="why"></p></div>
+<div class="act"><button id="start" class="go">Start special review</button><span id="start-d" class="m"></span></div>
+</div></div>
 </div><script>
 const $=id=>document.getElementById(id),msg=t=>{$('msg').textContent=t};
 const b64u=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replaceAll('+','-').replaceAll('/','_').replaceAll('=','');
 const unb64u=s=>Uint8Array.from(atob(s.replaceAll('-','+').replaceAll('_','/')),c=>c.charCodeAt(0));
-let prs=[],busy=false;
-function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e}
+const ctl=$('ctl');
+let prs=[],authors=null,busy=false,openPr=null,openSha=null,filter='all',last='';
+// Everything on this page is outside text: it is only ever set as text.
+function el(tag,cls,...kids){const e=document.createElement(tag);if(cls)e.className=cls;e.append(...kids.filter(k=>k!=null&&k!==''));return e}
 function link(url,text){const a=el('a','',text);if(/^https:\/\/github\.com\//.test(url||''))a.href=url;a.target='_blank';a.rel='noopener';return a}
 function walk(id){const a=el('a','','Open run');a.href='/agent-walk?trace='+encodeURIComponent(id);a.target='_blank';return a}
-async function audit(){try{const r=await fetch('/api/admin/audit');if(r.status===401)return location.reload();const d=await r.json();if(!r.ok)throw new Error(d.message);
-$('log').replaceChildren(...d.audit.map(e=>{const tr=el('tr'),l=el('td');if(e.url)l.append(link(e.url,'Open review'),' ');if(e.trace_id)l.append(walk(e.trace_id));tr.append(el('td','m',new Date(e.at*1000).toLocaleString()),el('td','t',e.text),l);return tr}));
-if(!d.audit.length){const tr=el('tr');tr.append(el('td','m','Nothing recorded yet.'));$('log').append(tr)}}catch(e){msg('The audit log could not be loaded: '+e.message)}}
+function face(url){const i=el('img');i.alt='';if(/^https:\/\/avatars\.githubusercontent\.com\//.test(url||''))i.src=url;else i.hidden=true;return i}
+const short=s=>s?s.slice(0,7):'unknown',plural=(n,w)=>n+' '+w+(n===1?'':'s');
+function ago(at){const d=typeof at==='number'?new Date(at*1000):new Date(at),m=Math.max(0,(Date.now()-d)/60000);
+const s=el('span','m',m<60?Math.floor(m)+' min ago':m<2880?Math.floor(m/60)+' h ago':Math.floor(m/1440)+' days ago');s.title=d.toLocaleString();return s}
+const day=s=>s?new Date(s).toLocaleDateString(undefined,{year:'numeric',month:'short',day:'numeric'}):'unknown';
 async function post(path,body){const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});return {status:r.status,...await r.json()}}
 const CHECKS={SUCCESS:['good','Passed'],FAILURE:['crit','Failed'],ERROR:['crit','Failed'],PENDING:['warn','Running'],EXPECTED:['warn','Waiting'],NONE:['m','None']};
+const STAGES={ready:['good','Approve ready'],review:['warn','Needs review'],changes:['crit','Changes requested'],approved:['good','Approved'],draft:['m','Draft']};
 const STATES={running:['warn','In progress'],approved:['good','Approved'],commented:['warn','Commented'],changes_requested:['warn','Changes requested'],incomplete:['crit','Approved, not finished'],stopped:['crit','Not posted'],error:['crit','Not posted'],failed:['crit','Failed']};
+const KINDS={commit:'pushed',comment:'commented',APPROVED:'approved',CHANGES_REQUESTED:'requested changes',COMMENTED:'reviewed',DISMISSED:'reviewed (dismissed)',HeadRefForcePushedEvent:'force-pushed',ReadyForReviewEvent:'marked it ready for review',ConvertToDraftEvent:'made it a draft',ReopenedEvent:'reopened it'};
+const EVENTS={discussion_comment:'Discussion comment',issue_comment:'Issue comment',pr_comment:'PR comment',discussion_open:'Started discussion',discussion_answer:'Accepted answer',issue_open:'Opened issue',issue_confirmed:'Issue confirmed',issue_fixed:'Issue fixed',pr_open:'Opened PR',pr_merged:'PR merged',pr_closes_issue:'PR closes issue',pr_tests:'PR adds tests',first_merged_pr:'First merged PR',review_approve:'Approved',review_changes:'Requested changes',review_comment:'Review comments',merge_other:'Merged a PR',main_fixed:'Fixed main',revert_merged:'Revert merged',issue_triaged:'Triaged an issue',issue_closed:'Closed an issue',pr_shepherd:'Shepherded a PR',review_first_fast:'First review within 24h',release_published:'Published a release',break_approver:'Approved a break',break_author:'Broke main',break_merger:'Merged a break',break_self_fix:'Fixed own break',spam:'Spam/invalid'};
+const stale=p=>p.objections.length>0&&p.objections.every(o=>p.objection_shas[o]!==p.sha);
+const HEROES=[['all','Open PRs',()=>true,l=>plural(l.filter(p=>p.draft).length,'draft')],
+['review','Need review',p=>p.stage==='review'||p.stage==='ready',()=>'Not a draft, no approval or change request'],
+['changes','Changes requested',p=>p.stage==='changes',l=>l.filter(stale).length+' with new commits since'],
+['ready','Approve ready',p=>p.stage==='ready',()=>'Checks passed, no conflicts or open threads']];
+for(const [id,name] of HEROES){const b=el('button','hero h-'+id,el('span','k',name),el('span','big','–'),el('span','d'));b.id='hero-'+id;b.setAttribute('aria-pressed',id===filter);b.onclick=()=>{filter=filter===id?'all':id;draw()};$('heroes').append(b)}
 const pick=(id,v)=>{const o=[...$(id).options].find(o=>o.value===v);return o?o.text:v};
+const sha=(p,s)=>s?link(p.url+'/commits/'+s,el('span','mono',short(s))):el('span','m','unknown');
+function facts(list){const d=el('dl','facts');for(const [k,...v] of list)d.append(el('dt','',k),el('dd','',...v));return d}
 function row(p){
-const tr=el('tr'),pr=el('td'),ch=el('td'),rv=el('td'),sp=el('td'),ac=el('td');
-pr.append(link(p.url,'#'+p.number+' '),el('span','t',p.title),el('div','m',p.author+' · '+p.sha.slice(0,7)+(p.draft?' · draft':'')));
-const c=CHECKS[p.checks]||['m',p.checks];ch.append(el('div',c[0],c[1]));if(p.conflicts)ch.append(el('div','crit','Conflicts with main'));
-if(p.objections.length)rv.append(el('div','warn','Changes requested: '+p.objections.join(', ')));
-else rv.append(p.decision==='APPROVED'?el('div','good','Approved'):el('div','m','Waiting for review'));
-if(p.threads)rv.append(el('div','warn',p.threads+(p.threads===1?' open thread':' open threads')));
-if(p.auto_merge)rv.append(el('div','good','Auto-merge armed'));
-const r=p.review;
-if(r){const s=STATES[r.state]||['m',r.state];sp.append(el('div',s[0],s[1]),el('div','m',pick('model',r.model)+', '+pick('effort',r.effort).toLowerCase()+(r.merge===false?', no auto-merge':'')+(r.dismiss?', may dismiss':'')+' · '+r.sha.slice(0,7)));
-if(r.state!=='running')sp.append(el('div','m',r.message));if(r.url)sp.append(link(r.url,'Open review'));if(r.trace_id)sp.append(el('div'));if(r.trace_id)sp.lastChild.append(walk(r.trace_id));
-if(r.sha!==p.sha&&r.state!=='running')sp.append(el('div','warn','New commits since. Ready for another review.'));}
-else sp.append(el('div','m','None yet'));
-const b=el('button','',r?'Review again':'Review');b.disabled=busy||!!p.blocked||(r&&r.state==='running')||!window.PublicKeyCredential;b.setAttribute('aria-label',b.textContent+' PR '+p.number);
-b.onclick=()=>ask(p);ac.append(b);if(p.blocked)ac.append(el('div','m',p.blocked));
-tr.append(pr,ch,rv,sp,ac);return tr}
-function draw(){const q=$('find').value.trim().toLowerCase().replace(/^#/,'');
-const list=prs.filter(p=>!q||(p.number+' '+p.title+' '+p.author).toLowerCase().includes(q));
-if(!list.length){const td=el('td','m',prs.length?'No PR matches.':'No open PRs.');td.colSpan=5;const tr=el('tr');tr.append(td);$('rows').replaceChildren(tr);return}
-$('rows').replaceChildren(...list.map(row))}
-async function load(){try{const r=await fetch('/api/admin/prs');if(r.status===401)return location.reload();const d=await r.json();if(!r.ok)throw new Error(d.message);prs=d.prs;draw()}catch(e){msg('The list could not be loaded: '+e.message)}}
-function merge(){$('merge-d').textContent=$('merge').checked?'The PR merges once GitHub has nothing left to wait for, which can be right away.':'Someone merges the PR later, unless auto-merge is already armed on it.'}
-function dismiss(p){const who=p.objections.filter(o=>o!=='AetherClaude').join(', ');$('dismiss-d').textContent=who?($('dismiss').checked?'Overrules the change request of '+who+' if AetherClaude finds it resolved.':'The change request of '+who+' stands, so a clean review is only posted as a comment.'):'Nobody else has requested changes now. If someone does, leaving this off keeps their request.'}
-function ask(p){$('ask-t').textContent='Review #'+p.number;
-$('merge').checked=$('dismiss').checked=false;merge();dismiss(p);$('dismiss').onchange=()=>dismiss(p);$('ask-d').textContent=p.title+' ('+p.sha.slice(0,7)+')';
-$('ask-yes').onclick=()=>{$('ask').close();const what={pr:p.number,sha:p.sha,model:$('model').value,effort:$('effort').value,merge:$('merge').checked,dismiss:$('dismiss').checked};run(()=>review(what))};$('ask').showModal()}
+const on=p.number===openPr,tr=el('tr','row'+(on?' on':'')),b=el('button','open',el('span','no','#'+p.number),p.title);
+b.setAttribute('aria-expanded',on);b.dataset.pr=p.number;
+const c=CHECKS[p.checks]||['m',p.checks],n=p.check_counts,ch=el('td','c-checks',el('span',c[0],c[1]));
+const part=[n.failed&&n.failed+' failed',n.running&&n.running+' running',n.passed&&n.passed+' passed'].filter(Boolean).join(', ');
+if(part)ch.append(el('div','note m',part));if(p.conflicts)ch.append(el('div','note crit','Conflicts with main'));
+const s=STAGES[p.stage],rv=el('td','c-review',el('span','st '+s[0],s[1]));
+if(p.objections.length)rv.append(el('div','note m','by '+p.objections.join(', ')+(stale(p)?' · new commits since':'')));
+if(p.threads)rv.append(el('div','note warn',plural(p.threads,'open thread')));
+if(p.auto_merge)rv.append(el('div','note good','Auto-merge armed'));
+if(p.review&&p.review.state==='running')rv.append(el('div','note warn','Special review in progress'));
+tr.append(el('td','c-author',el('div','who',face(p.avatar),el('b','',p.author))),el('td','c-title',b),ch,rv);
+tr.onclick=e=>{if(!e.target.closest('a')&&!String(getSelection()))toggle(p.number)};return tr}
+function toggle(n){openPr=openPr===n?null:n;openSha=null;draw()}
+function author(p){
+const a=authors&&authors[p.author],card=el('div','card'),who=el('div','sub',link('https://github.com/'+p.author,'@'+p.author));
+if(a&&a.callsign){const q=el('a','call',a.callsign);q.href='https://www.qrz.com/db/'+encodeURIComponent(a.callsign);q.target='_blank';q.rel='noopener';who.append(' · ',q)}
+card.append(el('div','hd',face(p.avatar),el('div','',el('div','nm',a&&a.name||p.author),who)));
+if(!a){card.append(el('p','m sect',authors?'No contributor record for this account.':'Loading the contributor record…'));return card}
+const chips=[a.core&&'Core dev team',a.role==='maintainer'&&'Maintainer',...(a.areas||[])].filter(Boolean),c=a.counts;
+if(chips.length)card.append(el('div','chips',...chips.map(t=>el('span','chip',t))));
+card.append(el('div','stats',...[[c.prs,'PRs'],[c.merged,'Merged'],[c.reviews,'Reviews'],[a.points,'Points']].map(([v,k])=>el('div','stat',el('b','',(v||0).toLocaleString()),el('span','',k)))));
+card.append(facts([['Contributing since',day(a.first_at)],['Open PRs',String(prs.filter(x=>x.author===p.author).length)]]));
+const log=el('div','log');for(const e of a.events){const [t,n]=e.ref.split('#'),path={pr:'pull',issue:'issues',discussion:'discussions'}[t];
+log.append(ago(e.at),el('span','',(EVENTS[e.rule]||e.rule.replaceAll('_',' '))+' ',path?link('https://github.com/aethersdr/AetherSDR/'+path+'/'+n,'#'+n):n||''))}
+card.append(el('div','ph2 sect','Recent author activity'),a.events.length?log:el('p','m','None recorded.'));return card}
+function about(p){
+const [add,del,files,commits]=p.size,l=p.last_review,card=el('div','card',el('div','ph2','What this PR is for'),el('p','intent',p.intent||'The author gave no description.'));
+const heads=[['Current head',sha(p,p.sha)],['Last reviewed head',...(l?[sha(p,l.sha),' by '+l.by+', ',ago(l.at),' ',l.sha===p.sha?el('span','good','· current'):el('span','warn','· new commits since')]:[el('span','m','Not reviewed yet')])]];
+for(const o of p.objections)heads.push(['Changes requested',o+' at ',sha(p,p.objection_shas[o]),p.objection_shas[o]===p.sha?' (current head)':' (older head)']);
+card.append(facts([...heads,['Size',el('span','good','+'+add.toLocaleString()),' ',el('span','crit','−'+del.toLocaleString()),' in '+plural(files,'file')+', '+plural(commits,'commit')],['Opened',ago(p.created)],['On GitHub',link(p.url,'Pull request'),' · ',link(p.url+'/files','Changes'),' · ',link(p.url+'/checks','Checks')]]));
+if(p.labels.length)card.append(el('div','chips',...p.labels.map(t=>el('span','chip',t))));
+const log=el('div','log');for(const e of p.activity){const what=KINDS[e.kind]||e.kind;log.append(ago(e.at),el('span','',el('span','t',e.by),' ',e.url?link(e.url,what):what,e.text?' '+e.text:''))}
+card.append(el('div','ph2 sect','Recent PR activity'),p.activity.length?log:el('p','m','None yet.'));return card}
+function special(p){
+const r=p.review,box=el('div','',el('div','ph2','Special review'));
+if(r){const s=STATES[r.state]||['m',r.state],go=el('span');if(r.url)go.append(link(r.url,'Open review'),' ');if(r.trace_id)go.append(walk(r.trace_id));
+box.append(el('p','',el('span','st '+s[0],s[1])),r.state==='running'?'':el('p','',r.message||''),
+facts([['Head',sha(p,r.sha),r.sha===p.sha?el('span','good',' · current'):el('span','warn',' · new commits since')],['Started',ago(r.at)],['Run with',pick('model',r.model)+', '+pick('effort',r.effort).toLowerCase()+' effort'],['Allowed',[r.dismiss&&'dismiss blocking reviews',r.merge&&'auto-merge'].filter(Boolean).join(', ')||'neither option'],...(go.firstChild?[['Details',go]]:[])]))}
+else box.append(el('p','m','None yet.'));
+if(p.past_reviews.length){const log=el('div','log');for(const x of p.past_reviews){const s=STATES[x.state]||['m',x.state];log.append(ago(x.at),el('span','',el('span',s[0],s[1]),' at ',sha(p,x.sha),' ',x.url?link(x.url,'Open review'):''))}
+box.append(el('div','ph2 sect','Earlier special reviews'),log)}
+return el('div','card special',box,ctl)}
+function hints(p){
+$('merge-d').textContent=$('merge').checked?'The PR merges once GitHub has nothing left to wait for, which can be right away.':'Someone merges the PR later, unless auto-merge is already armed on it.';
+const who=p.objections.filter(o=>o!=='AetherClaude').join(', ');
+$('dismiss-d').textContent=who?($('dismiss').checked?'Overrules the change request of '+who+' if AetherClaude finds it resolved.':'The change request of '+who+' stands, so a clean review is only posted as a comment.'):'Nobody else has requested changes now. If someone does, leaving this off keeps their request.';
+const why=p.blocked==='Draft'?'Drafts can’t be reviewed.':p.blocked?p.blocked+' can’t be reviewed.':p.review&&p.review.state==='running'?'A review is in progress.':!window.PublicKeyCredential?'This browser does not support passkeys.':'';
+$('start').disabled=busy||!!why;$('start').textContent=p.review?'Start another special review':'Start special review';$('start').setAttribute('aria-label',$('start').textContent+' of PR '+p.number);
+$('start-d').replaceChildren(...(why?[why]:['Covers head ',el('span','mono t',short(p.sha)),' only. Asks for your passkey.']))}
+function draw(){
+const held=document.activeElement,key=held&&held.dataset&&held.dataset.pr,q=$('find').value.trim().toLowerCase().replace(/^#/,'');
+for(const [id,,test,sub] of HEROES){const l=prs.filter(test),b=$('hero-'+id);b.children[1].textContent=l.length;b.children[2].textContent=sub(l);b.setAttribute('aria-pressed',id===filter)}
+const h=HEROES.find(h=>h[0]===filter),list=prs.filter(p=>h[2](p)&&(!q||(p.number+' '+p.title+' '+p.author).toLowerCase().includes(q)));
+$('shown').textContent=h[1]+' · '+list.length;
+const p=prs.find(p=>p.number===openPr),scroll=[...document.querySelectorAll('.ev .log')].map(e=>e.scrollTop),same=p&&openSha===p.sha;
+// The two choices never carry over to another PR or to new commits.
+if(p&&!same){$('merge').checked=$('dismiss').checked=false;if(openSha)msg('#'+p.number+' has new commits. The options were reset.')}
+openSha=p?p.sha:null;
+$('spare').append(ctl);   // stays in the page while its row is closed or filtered out
+const out=[];for(const x of list){out.push(row(x));if(x===p){const td=el('td','',el('div','exp',author(p),about(p),special(p)));td.colSpan=4;out.push(el('tr','ev',td))}}
+if(!out.length){const td=el('td','m',prs.length?'No PR matches.':'No open PRs.');td.colSpan=4;out.push(el('tr','',td))}
+$('rows').replaceChildren(...out);
+if(p)hints(p);
+if(same)document.querySelectorAll('.ev .log').forEach((e,i)=>{e.scrollTop=scroll[i]||0});
+if(key){const b=document.querySelector('.open[data-pr="'+key+'"]');if(b)b.focus({preventScroll:true})}else if(ctl.contains(held))held.focus({preventScroll:true})}
+async function load(){try{const r=await fetch('/api/admin/prs');if(r.status===401)return location.reload();const text=await r.text(),d=JSON.parse(text);if(!r.ok)throw new Error(d.message);
+if(d.authors===null)setTimeout(()=>{if(!busy)load()},5000);
+if(text!==last){last=text;prs=d.prs;authors=d.authors;if(!busy)draw()}}catch(e){msg('The list could not be loaded: '+e.message)}}
+async function audit(){try{const r=await fetch('/api/admin/audit');if(r.status===401)return location.reload();const d=await r.json();if(!r.ok)throw new Error(d.message);
+$('log').replaceChildren(...d.audit.map(e=>{const l=el('td');if(e.url)l.append(link(e.url,'Open review'),' ');if(e.trace_id)l.append(walk(e.trace_id));return el('tr','',el('td','m',new Date(e.at*1000).toLocaleString()),el('td','t',e.text),l)}));
+if(!d.audit.length)$('log').append(el('tr','',el('td','m','Nothing recorded yet.')))}catch(e){msg('The audit log could not be loaded: '+e.message)}}
 async function run(f){busy=true;draw();msg('Waiting for your passkey…');
 try{await f()}catch(e){msg(e.name==='NotAllowedError'?'The passkey request was cancelled or timed out.':'It failed: '+e.message)}
-busy=false;await load()}
+busy=false;draw();await load()}
 async function review(what){
 const request=b64u(new TextEncoder().encode(JSON.stringify(what)));
 const c=await post('/api/review-challenge',{request});if(!c.challenge)return msg(c.message);
@@ -100,9 +201,13 @@ if(!c.ids.length)return msg('No passkey has been approved yet.');
 const k=await navigator.credentials.get({publicKey:{challenge:unb64u(c.challenge),rpId:location.hostname,userVerification:'required',timeout:120000,allowCredentials:c.ids.map(id=>({type:'public-key',id:unb64u(id)}))}});
 msg('Checking…');
 const r=await post('/api/special-review',{request,id:b64u(k.rawId),signature:b64u(k.response.signature),client:b64u(k.response.clientDataJSON),auth:b64u(k.response.authenticatorData)});
+if(r.status===202)$('merge').checked=$('dismiss').checked=false;
 msg('#'+what.pr+': '+r.message)}
+$('start').onclick=()=>{const p=prs.find(p=>p.number===openPr);if(!p||busy)return;
+const what={pr:p.number,sha:p.sha,model:$('model').value,effort:$('effort').value,merge:$('merge').checked,dismiss:$('dismiss').checked};run(()=>review(what))};
+$('merge').onchange=$('dismiss').onchange=()=>{const p=prs.find(p=>p.number===openPr);if(p)hints(p)};
 for(const id of ['model','effort']){try{const v=localStorage.getItem('admin-'+id);if(v&&[...$(id).options].some(o=>o.value===v))$(id).value=v}catch{}$(id).onchange=()=>{try{localStorage.setItem('admin-'+id,$(id).value)}catch{}}}
-$('merge').onchange=merge;$('audit').ontoggle=()=>{if($('audit').open)audit()};$('out').onclick=async()=>{await post('/api/admin-logout',{});location.reload()};$('find').oninput=draw;$('refresh').onclick=()=>{msg('');load()};$('ask-no').onclick=()=>$('ask').close();
-if(!window.PublicKeyCredential){msg('This browser does not support passkeys.')}
-load();setInterval(()=>{if(!busy&&!document.hidden&&!$('ask').open){load();if($('audit').open)audit()}},30000);
+$('audit').ontoggle=()=>{if($('audit').open)audit()};$('out').onclick=async()=>{await post('/api/admin-logout',{});location.reload()};$('find').oninput=draw;$('refresh').onclick=()=>{msg('');load()};
+if(!window.PublicKeyCredential)msg('This browser does not support passkeys.');
+load();setInterval(()=>{if(!busy&&!document.hidden){load();if($('audit').open)audit()}},30000);
 </script></body></html>
