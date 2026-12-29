@@ -189,6 +189,10 @@ class ClaudeRun(unittest.TestCase):
                 for r in json.loads((ROOT / 'config/claude/deny-tools.json').read_text())['deny']]
         self.assertEqual(settings['permissions']['deny'][:len(deny)], deny)
         self.assertEqual(len(settings['permissions']['deny']), len(deny) + 4)   # the connector's folders
+        unit = (UNITS / 'ac-claude@.service').read_text()
+        folder = re.search(r'^Environment=CLAUDE_SECURESTORAGE_CONFIG_DIR=(\S+)$', unit, re.M)[1]
+        for rule in (f'Read(/{folder}/**)', f'Edit(/{folder}/**)', f'Bash(*{Path(folder).name}*)'):
+            self.assertIn(rule, deny)
         self.assertEqual(settings['env']['CLAUDE_CODE_DISABLE_AUTO_MEMORY'], '1')   # it would be kept with the transcripts
         for event in ('PreToolUse', 'PostToolUse', 'UserPromptSubmit', 'SessionStart', 'Stop'):
             self.assertIn('defenseclaw-hook-post', json.dumps(settings['hooks'][event]))
