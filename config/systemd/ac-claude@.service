@@ -35,13 +35,31 @@ StateDirectory=ac-claude/%i
 StateDirectoryMode=0700
 BindPaths=/var/lib/ac-claude/%i:/srv/aetherclaude/worktrees
 BindReadOnlyPaths=/srv/aetherclaude/worktrees:/run/ac-worktrees
+# A home for this run only. Settings, hooks, agents and tools come from the
+# deployed repository and are read-only; the transcripts, the compiler cache and
+# the sign-in are kept. DefenseClaw's hooks are listed in config/claude/settings.json.
+TemporaryFileSystem=/home/aetherclaude:mode=0700,uid=965,gid=965,size=4G
+TemporaryFileSystem=/home/aetherclaude/.claude:mode=0700,uid=965,gid=965,size=4G
+BindReadOnlyPaths=/home/aetherclaude/.local:/home/aetherclaude/.local
+BindReadOnlyPaths=/srv/aetherclaude/repo/bin:/home/aetherclaude/bin
+BindReadOnlyPaths=/srv/aetherclaude/repo/config:/home/aetherclaude/config
+BindReadOnlyPaths=/srv/aetherclaude/repo/skills:/home/aetherclaude/skills
+BindReadOnlyPaths=/srv/aetherclaude/repo/config/claude/settings.json:/home/aetherclaude/.claude/settings.json
+BindReadOnlyPaths=/srv/aetherclaude/repo/config/claude/mcp-servers.json:/home/aetherclaude/.claude/mcp-servers.json
+BindReadOnlyPaths=/srv/aetherclaude/repo/config/claude/agents:/home/aetherclaude/.claude/agents
+BindReadOnlyPaths=/home/aetherclaude/.connector-state/.local:/home/aetherclaude/.connector-state/.local
+BindReadOnlyPaths=/home/aetherclaude/.connector-state/.defenseclaw/hooks:/home/aetherclaude/.connector-state/.defenseclaw/hooks
+BindPaths=/home/aetherclaude/.connector-state/.claude/projects:/home/aetherclaude/.claude/projects
+BindPaths=/home/aetherclaude/.cache/ccache:/home/aetherclaude/.cache/ccache
+# Claude replaces the sign-in file when it renews it, so that has a folder of its own.
+Environment=CLAUDE_SECURESTORAGE_CONFIG_DIR=/var/lib/ac-sign-in
 # Its own process list: Claude sees, and can stop, only what it started.
 PrivatePIDs=yes
 PrivateTmp=yes
 PrivateDevices=yes
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=/home/aetherclaude /srv/aetherclaude/data /srv/aetherclaude/logs /run/aetherclaude
+ReadWritePaths=/var/lib/ac-sign-in /srv/aetherclaude/data /srv/aetherclaude/logs /run/aetherclaude
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes

@@ -1,0 +1,1185 @@
+{
+ "effortLevel": "medium",
+ "env": {
+  "CLAUDE_CODE_ENABLE_TELEMETRY": "0",
+  "OTEL_LOGS_EXPORTER": "none",
+  "OTEL_LOG_ASSISTANT_RESPONSES": "0",
+  "OTEL_LOG_RAW_API_BODIES": "0",
+  "OTEL_LOG_TOOL_CONTENT": "0",
+  "OTEL_LOG_TOOL_DETAILS": "0",
+  "OTEL_LOG_USER_PROMPTS": "0",
+  "OTEL_METRICS_EXPORTER": "none",
+  "OTEL_TRACES_EXPORTER": "none",
+  "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+  "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL": "1"
+ },
+ "hooks": {
+  "ConfigChange": [
+   {
+    "hooks": [
+     {
+      "args": [
+       "guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+      "timeout": 30,
+      "type": "command"
+     },
+     {
+      "args": [
+       "fallback-guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+      "timeout": 30,
+      "type": "command"
+     }
+    ],
+    "matcher": "*"
+   }
+  ],
+  "CwdChanged": [
+   {
+    "hooks": [
+     {
+      "args": [
+       "guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+      "timeout": 30,
+      "type": "command"
+     },
+     {
+      "args": [
+       "fallback-guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+      "timeout": 30,
+      "type": "command"
+     }
+    ]
+   }
+  ],
+  "DirectoryAdded": [
+   {
+    "hooks": [
+     {
+      "args": [
+       "guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+      "timeout": 30,
+      "type": "command"
+     },
+     {
+      "args": [
+       "fallback-guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+      "timeout": 30,
+      "type": "command"
+     }
+    ]
+   }
+  ],
+  "Elicitation": [
+   {
+    "hooks": [
+     {
+      "args": [
+       "guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+      "timeout": 30,
+      "type": "command"
+     },
+     {
+      "args": [
+       "fallback-guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+      "timeout": 30,
+      "type": "command"
+     }
+    ],
+    "matcher": "*"
+   }
+  ],
+  "ElicitationResult": [
+   {
+    "hooks": [
+     {
+      "args": [
+       "guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+      "timeout": 30,
+      "type": "command"
+     },
+     {
+      "args": [
+       "fallback-guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+      "timeout": 30,
+      "type": "command"
+     }
+    ],
+    "matcher": "*"
+   }
+  ],
+  "FileChanged": [
+   {
+    "hooks": [
+     {
+      "args": [
+       "guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+      "timeout": 30,
+      "type": "command"
+     },
+     {
+      "args": [
+       "fallback-guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+      "timeout": 30,
+      "type": "command"
+     }
+    ],
+    "matcher": ".+"
+   }
+  ],
+  "InstructionsLoaded": [
+   {
+    "hooks": [
+     {
+      "args": [
+       "guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+      "timeout": 30,
+      "type": "command"
+     },
+     {
+      "args": [
+       "fallback-guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+      "timeout": 30,
+      "type": "command"
+     }
+    ],
+    "matcher": "*"
+   }
+  ],
+  "MessageDisplay": [
+   {
+    "hooks": [
+     {
+      "args": [
+       "guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "async": true,
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+      "timeout": 10,
+      "type": "command"
+     }
+    ]
+   }
+  ],
+  "Notification": [
+   {
+    "hooks": [
+     {
+      "args": [
+       "guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+      "timeout": 30,
+      "type": "command"
+     },
+     {
+      "args": [
+       "fallback-guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+      "timeout": 30,
+      "type": "command"
+     }
+    ],
+    "matcher": "*"
+   }
+  ],
+  "PermissionDenied": [
+   {
+    "hooks": [
+     {
+      "args": [
+       "guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+      "timeout": 30,
+      "type": "command"
+     },
+     {
+      "args": [
+       "fallback-guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+      "timeout": 30,
+      "type": "command"
+     }
+    ],
+    "matcher": "*"
+   }
+  ],
+  "PermissionRequest": [
+   {
+    "hooks": [
+     {
+      "args": [
+       "guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+      "timeout": 30,
+      "type": "command"
+     },
+     {
+      "args": [
+       "fallback-guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+      "timeout": 30,
+      "type": "command"
+     }
+    ],
+    "matcher": "*"
+   }
+  ],
+  "PostCompact": [
+   {
+    "hooks": [
+     {
+      "args": [
+       "guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+      "timeout": 30,
+      "type": "command"
+     },
+     {
+      "args": [
+       "fallback-guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+      "timeout": 30,
+      "type": "command"
+     }
+    ],
+    "matcher": "*"
+   }
+  ],
+  "PostToolBatch": [
+   {
+    "hooks": [
+     {
+      "args": [
+       "guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+      "timeout": 90,
+      "type": "command"
+     },
+     {
+      "args": [
+       "fallback-guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+      "timeout": 90,
+      "type": "command"
+     }
+    ]
+   }
+  ],
+  "PostToolUse": [
+   {
+    "hooks": [
+     {
+      "args": [
+       "guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+      "timeout": 30,
+      "type": "command"
+     },
+     {
+      "args": [
+       "fallback-guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+      "timeout": 30,
+      "type": "command"
+     }
+    ],
+    "matcher": "*"
+   }
+  ],
+  "PostToolUseFailure": [
+   {
+    "hooks": [
+     {
+      "args": [
+       "guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+      "timeout": 30,
+      "type": "command"
+     },
+     {
+      "args": [
+       "fallback-guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+      "timeout": 30,
+      "type": "command"
+     }
+    ],
+    "matcher": "*"
+   }
+  ],
+  "PreCompact": [
+   {
+    "hooks": [
+     {
+      "args": [
+       "guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+      "timeout": 30,
+      "type": "command"
+     },
+     {
+      "args": [
+       "fallback-guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+      "timeout": 30,
+      "type": "command"
+     }
+    ],
+    "matcher": "*"
+   }
+  ],
+  "PreToolUse": [
+   {
+    "hooks": [
+     {
+      "command": "/srv/aetherclaude/repo/bin/codegraph-blast-radius-hook.py",
+      "timeout": 15000,
+      "type": "command"
+     }
+    ],
+    "matcher": "Edit|Write|MultiEdit|NotebookEdit"
+   },
+   {
+    "hooks": [
+     {
+      "args": [
+       "guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+      "timeout": 30,
+      "type": "command"
+     },
+     {
+      "args": [
+       "fallback-guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+      "timeout": 30,
+      "type": "command"
+     }
+    ],
+    "matcher": "*"
+   }
+  ],
+  "SessionEnd": [
+   {
+    "hooks": [
+     {
+      "args": [
+       "guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+      "timeout": 60,
+      "type": "command"
+     },
+     {
+      "args": [
+       "fallback-guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+      "timeout": 60,
+      "type": "command"
+     }
+    ]
+   }
+  ],
+  "SessionStart": [
+   {
+    "hooks": [
+     {
+      "args": [
+       "guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+      "timeout": 30,
+      "type": "command"
+     },
+     {
+      "args": [
+       "fallback-guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+      "timeout": 30,
+      "type": "command"
+     }
+    ],
+    "matcher": "startup|resume|clear|compact|fork"
+   }
+  ],
+  "Stop": [
+   {
+    "hooks": [
+     {
+      "args": [
+       "guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+      "timeout": 90,
+      "type": "command"
+     },
+     {
+      "args": [
+       "fallback-guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+      "timeout": 90,
+      "type": "command"
+     }
+    ]
+   }
+  ],
+  "StopFailure": [
+   {
+    "hooks": [
+     {
+      "args": [
+       "guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+      "timeout": 30,
+      "type": "command"
+     },
+     {
+      "args": [
+       "fallback-guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+      "timeout": 30,
+      "type": "command"
+     }
+    ],
+    "matcher": "*"
+   }
+  ],
+  "SubagentStart": [
+   {
+    "hooks": [
+     {
+      "args": [
+       "guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+      "timeout": 30,
+      "type": "command"
+     },
+     {
+      "args": [
+       "fallback-guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+      "timeout": 30,
+      "type": "command"
+     }
+    ],
+    "matcher": "*"
+   }
+  ],
+  "SubagentStop": [
+   {
+    "hooks": [
+     {
+      "args": [
+       "guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+      "timeout": 90,
+      "type": "command"
+     },
+     {
+      "args": [
+       "fallback-guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+      "timeout": 90,
+      "type": "command"
+     }
+    ],
+    "matcher": "*"
+   }
+  ],
+  "TaskCompleted": [
+   {
+    "hooks": [
+     {
+      "args": [
+       "guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+      "timeout": 30,
+      "type": "command"
+     },
+     {
+      "args": [
+       "fallback-guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+      "timeout": 30,
+      "type": "command"
+     }
+    ]
+   }
+  ],
+  "TaskCreated": [
+   {
+    "hooks": [
+     {
+      "args": [
+       "guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+      "timeout": 30,
+      "type": "command"
+     },
+     {
+      "args": [
+       "fallback-guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+      "timeout": 30,
+      "type": "command"
+     }
+    ]
+   }
+  ],
+  "TeammateIdle": [
+   {
+    "hooks": [
+     {
+      "args": [
+       "guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+      "timeout": 30,
+      "type": "command"
+     },
+     {
+      "args": [
+       "fallback-guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+      "timeout": 30,
+      "type": "command"
+     }
+    ]
+   }
+  ],
+  "UserPromptExpansion": [
+   {
+    "hooks": [
+     {
+      "args": [
+       "guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+      "timeout": 30,
+      "type": "command"
+     },
+     {
+      "args": [
+       "fallback-guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+      "timeout": 30,
+      "type": "command"
+     }
+    ]
+   }
+  ],
+  "UserPromptSubmit": [
+   {
+    "hooks": [
+     {
+      "args": [
+       "guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+      "timeout": 30,
+      "type": "command"
+     },
+     {
+      "args": [
+       "fallback-guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+      "timeout": 30,
+      "type": "command"
+     }
+    ]
+   }
+  ],
+  "WorktreeRemove": [
+   {
+    "hooks": [
+     {
+      "args": [
+       "guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+      "timeout": 30,
+      "type": "command"
+     },
+     {
+      "args": [
+       "fallback-guard-user-hook",
+       "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-post",
+       "hook",
+       "--connector",
+       "claudecode",
+       "--hook-home",
+       "/home/aetherclaude/.connector-state/.defenseclaw",
+       "--api-addr",
+       "127.0.0.1:18970"
+      ],
+      "command": "/home/aetherclaude/.connector-state/.local/bin/defenseclaw-hook-user",
+      "timeout": 30,
+      "type": "command"
+     }
+    ]
+   }
+  ]
+ },
+ "model": "opus[1m]",
+ "permissions": {
+  "deny": [
+   "Bash(sudo *)",
+   "Bash(curl *)",
+   "Bash(wget *)",
+   "Bash(rm -rf *)",
+   "Bash(ssh *)",
+   "Bash(scp *)",
+   "Bash(nc *)",
+   "Bash(ncat *)",
+   "Bash(dd *)",
+   "Bash(mount *)",
+   "Bash(chmod *)",
+   "Bash(chown *)",
+   "Bash(chsh *)",
+   "Bash(passwd *)",
+   "Bash(brew *)",
+   "Bash(npm *)",
+   "Bash(pip *)",
+   "Bash(nft *)",
+   "Bash(systemctl *)",
+   "Bash(git push *)",
+   "Bash(git * push *)",
+   "Bash(*.credentials.json*)",
+   "Bash(*.github-app-key*)",
+   "Bash(cat /home/aetherclaude/.env)",
+   "Bash(cat /home/aetherclaude/.git-credentials)",
+   "Bash(cat /home/aetherclaude/.github-app-key.pem)",
+   "Bash(echo $*)",
+   "Bash(env)",
+   "Bash(printenv)",
+   "Bash(set)",
+   "Bash(git diff --no-index *)",
+   "Bash(git *--no-index*)",
+   "Read(//home/aetherclaude/.env)",
+   "Read(//home/aetherclaude/.env.*)",
+   "Read(//home/aetherclaude/.git-credentials)",
+   "Read(//home/aetherclaude/.github-app-key.pem)",
+   "Read(//home/aetherclaude/.claude/.credentials.json)",
+   "Read(//home/aetherclaude/.ssh/**)",
+   "Edit(//home/aetherclaude/.env)",
+   "Edit(//home/aetherclaude/.claude/settings.json)",
+   "WebFetch",
+   "WebSearch",
+   "Read(//home/aetherclaude/.connector-state/**)",
+   "Edit(//home/aetherclaude/.connector-state/**)",
+   "Read(//home/aetherclaude/.defenseclaw/**)",
+   "Edit(//home/aetherclaude/.defenseclaw/**)"
+  ]
+ },
+ "syncClaudeAiPlugins": false,
+ "syncClaudeAiSkills": false
+}

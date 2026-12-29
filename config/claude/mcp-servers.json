@@ -1,0 +1,6 @@
+{
+  "mcpServers": {
+    "aetherclaude-github": {"command": "/usr/bin/node", "args": ["/home/aetherclaude/bin/github-mcp-relay.js"]},
+    "codegraph": {"command": "/srv/aetherclaude/repo/bin/codegraph-mcp.py"}
+  }
+}

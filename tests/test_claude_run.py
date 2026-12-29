@@ -130,6 +130,9 @@ class ClaudeRun(unittest.TestCase):
         self.assertAlmostEqual(ask(), 1000, delta=20)
         self.listen()
         self.assertAlmostEqual(ask(), 1000, delta=20)
+        # The service names the folder of the sign-in.
+        self.env['CLAUDE_SECURESTORAGE_CONFIG_DIR'] = str(self.dir / 'elsewhere')
+        self.assertEqual(int(subprocess.run([str(RUN), 'sign-in-time'], env=self.env, capture_output=True, text=True).stdout), -1)
 
     def test_tools_run_in_the_service(self):
         for name in claude_run.TOOLS:
@@ -157,6 +160,28 @@ class ClaudeRun(unittest.TestCase):
         for line in re.findall(r'^(?:Environment|SupplementaryGroups|Slice|MemoryMax|TasksMax)=.*', run, re.M):
             self.assertIn(line + '\n', unit)
         self.assertIn('SocketMode=0660\n', (UNITS / 'ac-claude.socket').read_text())
+
+    def test_what_a_session_can_leave_behind(self):
+        """Only these outlive a run; all else in the home is new or read-only."""
+        unit = (UNITS / 'ac-claude@.service').read_text()
+        self.assertIn('TemporaryFileSystem=/home/aetherclaude:', unit)
+        kept = set(re.findall(r'^BindPaths=[^:\n]+:(\S+)$', unit, re.M)) | set(re.search(r'^ReadWritePaths=(.*)$', unit, re.M)[1].split())
+        self.assertEqual(kept, {'/srv/aetherclaude/worktrees', '/home/aetherclaude/.claude/projects', '/home/aetherclaude/.cache/ccache',
+                                '/var/lib/ac-sign-in', '/srv/aetherclaude/data', '/srv/aetherclaude/logs', '/run/aetherclaude'})
+        fixed = dict(m[::-1] for m in re.findall(r'^BindReadOnlyPaths=([^:\n]+):(\S+)$', unit, re.M))
+        for name in ('settings.json', 'mcp-servers.json', 'agents'):
+            self.assertEqual(fixed['/home/aetherclaude/.claude/' + name], '/srv/aetherclaude/repo/config/claude/' + name)
+            self.assertTrue((ROOT / 'config/claude' / name).exists())
+
+    def test_settings(self):
+        settings = json.loads((ROOT / 'config/claude/settings.json').read_text())
+        deny = [r.replace('/Users/aetherclaude/', '/home/aetherclaude/')
+                for r in json.loads((ROOT / 'config/claude/deny-tools.json').read_text())['deny']]
+        self.assertEqual(settings['permissions']['deny'][:len(deny)], deny)
+        self.assertEqual(len(settings['permissions']['deny']), len(deny) + 4)   # the connector's folders
+        self.assertEqual(settings['env']['CLAUDE_CODE_DISABLE_AUTO_MEMORY'], '1')   # it would be kept with the transcripts
+        for event in ('PreToolUse', 'PostToolUse', 'UserPromptSubmit', 'SessionStart', 'Stop'):
+            self.assertIn('defenseclaw-hook-post', json.dumps(settings['hooks'][event]))
 
 
 class OwnRepository(unittest.TestCase):

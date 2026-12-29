@@ -64,7 +64,8 @@ class Switch(unittest.TestCase):
         before, after = binds((UNITS / 'ac-claude@.service').read_text()), binds((SRC / 'claude.conf').read_text())
         for path, (src, writable) in before.items():
             self.assertEqual(after[path][1], writable, path)
-        self.assertEqual(after['/srv/aetherclaude/worktrees'], before['/srv/aetherclaude/worktrees'])
+            if path not in ('/run/ac-worktrees', '/srv/aetherclaude/workspace/AetherSDR'):
+                self.assertEqual(after[path], (src, writable), path)
 
     def test_callers_come_from_the_unit(self):
         code = "import sys; sys.path.insert(0, 'bin'); import github_control; print(github_control.CALLERS)"
