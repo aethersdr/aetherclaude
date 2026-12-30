@@ -46,7 +46,7 @@ class Case(unittest.TestCase):
             f'{P}/contents/.github/workflows/{mc.WORKFLOW}?ref=main': {'sha': 'w1'},
             f'{P}/contents/.github/workflows/{mc.WORKFLOW}?ref={mc.BRANCH}': {'sha': 'w1'}}
         self.calls, self.lines, self.ready = [], [], {'192.0.2.1': '', '192.0.2.2': ''}
-        for name, value in (('CREDS', self.dir), ('STATE', self.dir), ('gh', self.gh), ('active', {}), ('cache', {}),
+        for name, value in (('CREDS', self.dir), ('STATE', self.dir), ('gh', self.gh), ('active', {}), ('cache', {}), ('away', {}), ('given_back', {}),
                             ('log', lambda *a: self.lines.append(' '.join(map(str, a))))):
             p = mock.patch.object(mc, name, value)
             p.start()
@@ -243,6 +243,75 @@ class Job(Case):
     def test_nothing_dispatched_without_a_vm(self):
         self.assertEqual(self.job(['ISOLATION CHECK FAILED\n'])[0], [])
         self.assertIn('FAILED #7: VM did not start', self.lines)
+
+
+class Permanent(Case):
+    """A Mac with permanent runners, asked by label."""
+    def setUp(self):
+        super().setUp()
+        (self.dir / 'config').write_text(json.dumps({'runner_group': 3, 'macs': [{'name': 'farm', 'label': 'aether-mac-farm', 'slots': 2}]}))
+        self.send = f'{P}/actions/workflows/{mc.WORKFLOW}/dispatches'
+        self.api |= {self.send: {'workflow_run_id': 9}, f'{P}/actions/runs/9/cancel': None}
+        self.now = 1000.0
+        for p in (mock.patch.object(mc.time, 'time', lambda: self.now), mock.patch.object(mc.time, 'sleep', self.sleep)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+    def job(self, *states):
+        """run_permanent, with what GitHub says about the job each time it is asked; the last answer stays."""
+        states = list(states)
+        real = self.gh
+
+        def gh(path, method='GET', body=None):
+            if path == f'{P}/actions/runs/9/jobs':
+                state = states.pop(0) if len(states) > 1 else states[0]
+                if isinstance(state, Exception):
+                    raise state
+                return {'jobs': [{'name': 'check-macos-backup', 'steps': [], 'conclusion': None, **state}] if state else []}
+            return real(path, method, body)
+        mc.active[HEAD] = 'farm'
+        with mock.patch.object(mc, 'gh', gh):
+            mc.run_permanent('farm', HEAD, MERGE, '#7')
+        self.assertEqual(mc.active, {})
+        return any(c[1].endswith('/cancel') for c in self.calls)
+
+    def test_a_job_is_followed_to_its_end(self):
+        verdict = [{'name': 'Record that the build reached a verdict', 'conclusion': 'success'}]
+        for end in ({'conclusion': 'success'}, {'conclusion': 'failure', 'steps': verdict}):
+            self.assertFalse(self.job({}, {'status': 'queued'}, RuntimeError('HTTP 502'), {'status': 'in_progress'}, {'status': 'completed', **end}))
+        self.assertEqual((mc.away, mc.given_back), ({}, {}))
+        self.assertEqual(self.calls[0], ('POST', self.send, {'ref': mc.BRANCH, 'return_run_details': True, 'inputs': {
+            'status_sha': HEAD, 'build_sha': MERGE, 'runner_label': 'aether-mac-farm'}}))
+
+    def test_a_slow_build_is_not_a_missing_runner(self):
+        self.assertFalse(self.job(*[{'status': 'in_progress'}] * 40, {'status': 'completed', 'conclusion': 'success'}))
+
+    def test_no_runner_or_no_verdict_gives_the_job_back(self):
+        for state in ({'status': 'queued'}, {}, {'status': 'completed', 'conclusion': 'failure'}):
+            mc.given_back.clear()
+            self.assertTrue(self.job(state))
+            self.assertEqual(mc.given_back, {HEAD: False})
+            self.assertEqual(mc.free_mac(), (None, 'farm: away'))
+            self.now += mc.AWAY
+            self.assertEqual(mc.free_mac(), ('farm', ''))
+
+    def test_given_back_once(self):
+        with mock.patch.object(mc, 'candidates', lambda done: []), mock.patch.object(mc, 'overflow', lambda done: ([], 0)):
+            for left in ({}, {HEAD: 'started'}):
+                mc.save({HEAD: 'started'})
+                mc.given_back.setdefault(HEAD, False)
+                mc.poll(None)
+                self.assertEqual(mc.load(), left)
+
+    def test_places_and_how_it_starts(self):
+        mc.active.update(x='farm', y='farm')
+        self.assertEqual(mc.free_mac(), (None, 'farm: busy'))
+        with mock.patch.object(mc.threading, 'Thread') as thread:
+            mc.start('farm', (HEAD, MERGE, '#7'))
+        self.assertIs(thread.call_args[1]['target'], mc.run_permanent)
 
 
 if __name__ == '__main__':
