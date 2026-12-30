@@ -14,8 +14,10 @@ nothing is dispatched, so nothing ever waits for one.
 
 A Mac with a "label" instead of an address has permanent runners under that
 label. It gets the same commits, without a VM. If none of its runners takes a
-job, or the job ends without a verdict, the job is given back and that Mac is
-left alone for a while.
+job, that Mac is left alone for a while.
+
+A job that ends without a verdict, because a connection failed or a VM didn't
+start, goes to the next free Mac a minute later, TRIES times in all.
 
 Runs as ac-mac-ci.service. Its token cannot write to the repository, so the
 macos-backup branch is moved by hand when main's copy of the workflow changes;
@@ -48,15 +50,19 @@ LOOKBACK_H = 3
 JOB_LIMIT = 60 * 60
 PICKUP = 5 * 60         # how long a permanent runner may take to accept a job
 AWAY = 30 * 60          # and how long its Mac is left alone if it didn't
+PAUSE = 2 * 60          # the same for a Mac on which a job failed for another reason
+TRIES = 5               # how often a commit is sent out until a Mac gives a verdict
+GH_WAITS = (2, 5, 15, 30)   # seconds between tries of a GitHub call
 CREDS = Path(os.environ.get('CREDENTIALS_DIRECTORY', '/nonexistent'))
 STATE = Path(os.environ.get('STATE_DIRECTORY', '/nonexistent'))
 SHA = re.compile(r'[0-9a-f]{40}')
 lock = threading.Lock()
 active = {}     # commit that gets the status -> the Mac building it
 cache = {}
-away = {}       # Mac with permanent runners -> not to be asked before this time
+away = {}       # Mac -> not to be asked before this time
 turn = [0]      # place in the order that is next
-given_back = {} # commit a Mac didn't build -> whether poll has put it back
+tries = {}      # commit -> how often it ended without a verdict
+back = set()    # commits to be sent out again
 
 
 def log(*a):
@@ -74,18 +80,36 @@ def macs():
 
 
 def gh(path, method='GET', body=None):
+    """One API call, tried again if GitHub can't be reached. Not one that starts
+    something: it may have arrived."""
+    waits = () if method == 'POST' and not path.endswith('/cancel') else GH_WAITS
+    for wait in (*waits, None):
+        try:
+            return gh_once(path, method, body)
+        except Unreachable:
+            if wait is None:
+                raise
+            time.sleep(wait)
+
+
+class Unreachable(RuntimeError):
+    """No answer from GitHub, or a server error."""
+
+
+def gh_once(path, method, body):
     req = urllib.request.Request(
         f'https://api.github.com/{path}', method=method,
         data=None if body is None else json.dumps(body).encode(),
         headers={'Authorization': 'Bearer ' + (CREDS / 'token').read_text().strip(),
                  'Accept': 'application/vnd.github+json', 'User-Agent': 'aether-mac-ci'})
     try:
-        with urllib.request.urlopen(req, timeout=60) as r:
+        with urllib.request.urlopen(req, timeout=30) as r:
             raw = r.read()
     except urllib.error.HTTPError as e:
-        raise RuntimeError(f'{method} {path.split("?")[0]}: HTTP {e.code} {e.read(200).decode(errors="replace")}') from None
+        kind = Unreachable if e.code >= 500 else RuntimeError
+        raise kind(f'{method} {path.split("?")[0]}: HTTP {e.code} {e.read(200).decode(errors="replace")}') from None
     except OSError as e:
-        raise RuntimeError(f'{method} {path.split("?")[0]}: {e}') from None
+        raise Unreachable(f'{method} {path.split("?")[0]}: {e}') from None
     return json.loads(raw) if raw.strip() else None
 
 
@@ -206,8 +230,10 @@ def mac_ready(name, mac):
     Tailscale's SSH server doesn't pass on exit codes."""
     if list(active.values()).count(name) >= mac['slots']:
         return 'busy'
+    if time.time() < away.get(name, 0):
+        return 'away'
     if 'label' in mac:
-        return 'away' if time.time() < away.get(name, 0) else ''
+        return ''
     try:
         p = subprocess.run(ssh(mac, 'bin/vmjob ready'), capture_output=True, text=True,
                            stdin=subprocess.DEVNULL, timeout=30)
@@ -241,9 +267,29 @@ def workflow_current():
     return blob('main') == blob(BRANCH)
 
 
+def give_back(sha, name, what, pause):
+    """The job ended without a verdict: another try, on another Mac if one is free."""
+    away[name] = time.time() + pause
+    with lock:
+        tries[sha] = tries.get(sha, 0) + 1
+        if tries[sha] < TRIES:
+            back.add(sha)
+    log(f'{what}: ' + ('will try again' if sha in back else f'giving up after {TRIES} tries'))
+
+
+def put_back():
+    """Make the jobs that were given back due again."""
+    with lock:
+        shas = set(back)
+        back.clear()
+    if shas:
+        save({sha: v for sha, v in load().items() if sha not in shas})
+
+
 def run_job(name, status_sha, build_sha, what):
     label = 'aether-mac-' + secrets.token_hex(16)
     runner_id = vm = None
+    again = True
     try:
         conf = config()
         mac = {m['name']: m for m in conf['macs']}[name]
@@ -266,23 +312,30 @@ def run_job(name, status_sha, build_sha, what):
            {'ref': BRANCH, 'inputs': {'status_sha': status_sha, 'build_sha': build_sha, 'runner_label': label}})
         log(f'dispatched {what} to {name} as {label[:19]}')
         threading.Thread(target=lambda: [log(label[:19], x.rstrip()) for x in vm.stdout], daemon=True).start()
-        vm.wait(timeout=JOB_LIMIT + 300)
+        try:
+            vm.wait(timeout=JOB_LIMIT + 300)
+        except subprocess.TimeoutExpired:
+            again = False
+            raise RuntimeError('took too long') from None
+        # A lost connection ends the wait too: then the build is not over.
+        if not cleanup(label, runner_id):
+            raise RuntimeError('ended without a verdict')
         log(f'finished {what}')
     except Exception as e:                       # one bad job must not stop the service
-        log(f'FAILED {what}: {e}')
+        log(f'FAILED {what} on {name}: {e}')
+        if vm and vm.poll() is None:
+            vm.terminate()
+        cleanup(label, runner_id)
+        if again:
+            give_back(status_sha, name, what, PAUSE)
     finally:
-        try:
-            if vm and vm.poll() is None:
-                vm.terminate()
-            cleanup(label, runner_id)
-        finally:
-            with lock:
-                active.pop(status_sha, None)
+        with lock:
+            active.pop(status_sha, None)
 
 
 def run_permanent(name, status_sha, build_sha, what):
     """run_job for a Mac with permanent runners."""
-    run = None
+    run, pause, again = None, PAUSE, True
     try:
         label = macs()[name]['label']
         run = gh(f'repos/{REPO}/actions/workflows/{WORKFLOW}/dispatches', 'POST',
@@ -300,8 +353,10 @@ def run_permanent(name, status_sha, build_sha, what):
                 log(f'run {run}:', e)
             else:
                 if waited > PICKUP and job.get('status') in (None, 'queued'):
+                    pause = AWAY
                     raise RuntimeError('no runner took it')
             if waited > JOB_LIMIT + 300:
+                again = False
                 raise RuntimeError('took too long')
         if job['conclusion'] != 'success' and not any(
                 s['name'].startswith('Record that') and s['conclusion'] == 'success' for s in job['steps']):
@@ -309,8 +364,8 @@ def run_permanent(name, status_sha, build_sha, what):
         log(f'finished {what}')
     except Exception as e:                       # one bad job must not stop the service
         log(f'FAILED {what} on {name}: {e}')
-        away[name] = time.time() + AWAY
-        given_back.setdefault(status_sha, False)
+        if again:
+            give_back(status_sha, name, what, pause)
         if run:
             try:
                 gh(f'repos/{REPO}/actions/runs/{run}/cancel', 'POST')
@@ -322,20 +377,30 @@ def run_permanent(name, status_sha, build_sha, what):
 
 
 def cleanup(label, runner_id):
-    """Cancel a run nobody can pick up any more and drop an unused runner."""
+    """Cancel a run nobody can pick up any more and drop an unused runner. False
+    if the build wasn't over, or GitHub doesn't say."""
+    over = True
     try:
         for r in gh(f'repos/{REPO}/actions/workflows/{WORKFLOW}/runs?per_page=20')['workflow_runs']:
             if r['display_title'].endswith(label) and r['status'] != 'completed':
-                jobs = gh(f"repos/{REPO}/actions/runs/{r['id']}/jobs")['jobs']
-                if any(j['name'] == 'check-macos-backup' and j['status'] != 'completed' for j in jobs):
+                for wait in (5, 10, None):       # GitHub may hear of the end a little later
+                    jobs = gh(f"repos/{REPO}/actions/runs/{r['id']}/jobs")['jobs']
+                    open_ = any(j['name'] == 'check-macos-backup' and j['status'] != 'completed' for j in jobs)
+                    if not open_ or wait is None:
+                        break
+                    time.sleep(wait)
+                if open_:
+                    over = False
                     gh(f"repos/{REPO}/actions/runs/{r['id']}/cancel", 'POST')
     except RuntimeError as e:
+        over = False
         log('cleanup:', e)
     if runner_id:
         try:
             gh(f'orgs/{ORG}/actions/runners/{runner_id}', 'DELETE')
         except RuntimeError:
             pass                                 # already gone after its one job
+    return over
 
 
 # ── The loop ─────────────────────────────────────────────────────────────
@@ -371,6 +436,7 @@ def by_hand():
 
 def poll(said):
     """One round. said: what the last one logged as the reason to wait."""
+    put_back()
     if not workflow_current():
         why = f"{BRANCH} has another {WORKFLOW} than main: update the branch"
         if why != said:
@@ -378,10 +444,6 @@ def poll(said):
         return why
     by_hand()
     done = load()
-    for sha in [s for s, back in given_back.items() if not back]:
-        given_back[sha] = True                   # once: a second time it stays done
-        done.pop(sha, None)
-        save(done)
     given_up = candidates(done)
     for run in given_up + waiting(done):
         if run['head_sha'] in active:
@@ -416,6 +478,7 @@ def main():
         time.sleep(POLL)
         # A deploy replaces this file. Take the new one between jobs; systemd starts it.
         if not active and me.stat().st_mtime_ns != version:
+            put_back()
             return log('new version: restarting')
 
 
