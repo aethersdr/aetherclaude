@@ -32,7 +32,7 @@ td:nth-child(-n+3){text-align:left;font-family:var(--sans)}
 th.ic,td.ic{width:1%;padding-left:2px;padding-right:2px;white-space:nowrap;text-align:left}
 td.ic>span{vertical-align:middle;margin-right:2px}
 /* The shield matches the 1st rosette's height in the table. */
-td.ic .core svg{width:24px;height:24px}
+td.ic .core svg,td.ic .bot svg{width:24px;height:24px}
 tr.row{cursor:pointer}
 tr.row:hover td{background:var(--bg-2)}
 tr.lead td{background:rgba(224,184,74,.07)}
@@ -41,6 +41,7 @@ tr.lead td{background:rgba(224,184,74,.07)}
 .who b{color:var(--ink);font-weight:600}
 .first{display:inline-flex}
 .core{display:inline-flex;color:var(--accent-bright)}
+.bot{display:inline-flex;color:#d97757}
 .hero .n .core{margin-left:8px;vertical-align:-1px}
 .badge.backer{color:var(--gold);border-color:var(--gold)}
 .badge{font-size:10px;font-weight:700;letter-spacing:.3px;border:1px solid var(--muted);color:var(--muted);border-radius:4px;padding:0 5px;font-family:var(--sans)}
@@ -234,7 +235,7 @@ tr.ev td{background:rgba(6,11,19,.55)}
 <div id="tally" class="panel tally"></div>
 <div class="panel"><div class="ph"><span class="phl"><span id="tbl-title">Standings</span><input id="q" class="search" type="search" placeholder="Search names" autocomplete="off" spellcheck="false" aria-label="Filter the standings by name, login or callsign" oninput="query=this.value;render()" onkeydown="if(event.key==='Escape'){this.value='';query='';render()}"></span><span class="dim" style="text-transform:none;letter-spacing:0;font-weight:400">Click a row for the point-by-point breakdown</span></div>
 <table><thead><tr class="grp"><th colspan="3"></th><th colspan="4">Score</th><th colspan="6" class="gc">Contributor points</th><th colspan="4" class="gs">Steward points</th></tr>
-<tr><th>#</th><th class="ic" title="Shield: core dev team · 1st: did something for the first time that week"></th><th>Contributor</th><th title="Contributor plus steward points">Total</th><th title="Contributor points: ranks the contributor of the week">Contributor</th><th title="Steward points: ranks the steward of the week">Steward</th><th title="Backer points: 10 per $1 given on Open Collective; ranks the backer of the week">Backer</th><th class="gc">Comments</th><th>Discussions</th><th>Issues</th><th>PRs</th><th title="Fixing main, reverts, and the refund for fixing your own break within 24h">Main health</th><th title="Breaking main as the author, and issues or PRs labelled spam">Penalties</th><th class="gs">Reviews</th><th>Merges</th><th>Stewardship</th><th title="Approver and merger breaking-main penalties">Penalties</th></tr></thead><tbody id="tb"></tbody></table></div>
+<tr><th>#</th><th class="ic" title="Shield: core dev team · Bot: AI agent · 1st: did something for the first time that week"></th><th>Contributor</th><th title="Contributor plus steward points">Total</th><th title="Contributor points: ranks the contributor of the week">Contributor</th><th title="Steward points: ranks the steward of the week">Steward</th><th title="Backer points: 10 per $1 given on Open Collective; ranks the backer of the week">Backer</th><th class="gc">Comments</th><th>Discussions</th><th>Issues</th><th>PRs</th><th title="Fixing main, reverts, and the refund for fixing your own break within 24h">Main health</th><th title="Breaking main as the author, and issues or PRs labelled spam">Penalties</th><th class="gs">Reviews</th><th>Merges</th><th>Stewardship</th><th title="Approver and merger breaking-main penalties">Penalties</th></tr></thead><tbody id="tb"></tbody></table></div>
 <div class="panel" id="breaks"></div>
 <p class="dim" style="font-size:11px;text-align:center;margin-top:4px">Points depend on the kind of action, never its size. <a href="#" onclick="openRules();return false">How points work</a></p>
 </div>
@@ -272,6 +273,7 @@ tr.ev td{background:rgba(6,11,19,.55)}
 <h3>Badges</h3>
 <ul><li><span id="badge-first"></span> <b>1st</b>: did something for the first time ever that week (first issue, comment, PR, merged PR, review, donation…). Hover it to see which. Welcome!</li>
 <li><span id="badge-core"></span> <b>Core dev team.</b></li>
+<li><span id="badge-bot"></span> <b>AetherClaude</b>, the project's AI agent.</li>
 <li><span class="badge backer">BACKER</span> supports AetherSDR on Open Collective.</li>
 <li><span class="badge">MAINTAINER</span> and <span class="badge">AI AGENT</span> scored and shown, but can't win.</li></ul>
 <h3>Achievements</h3>
@@ -295,6 +297,7 @@ const FIRST_ICON='<span class="first" title="__T__" aria-label="First-time contr
   '<circle cx="13" cy="11" r="10.5" fill="var(--good)"/>'+
   '<text x="13" y="14.6" text-anchor="middle" font-family="var(--sans)" font-size="10.5" font-weight="800" letter-spacing="-.3" fill="#03140b">1st</text></svg></span>';
 const CORE_ICON='<span class="core" title="Core dev team" aria-label="Core dev team"><svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5z" fill="currentColor"/><path d="m8.5 12 2.5 2.5 4.5-5" fill="none" stroke="var(--bg)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>';
+const BOT_ICON='<span class="bot" title="AI agent" aria-label="AI agent"><svg viewBox="0 0 24 24" width="22" height="22" shape-rendering="crispEdges" aria-hidden="true"><path d="M5 5h14v4h3v3h-3v4h-1v4h-2v-4h-1v4h-2v-4h-2v4H9v-4H8v4H6v-4H5v-4H2V9h3z" fill="currentColor"/><path d="M8 8h2v3H8zM14 8h2v3h-2z" fill="var(--bg)"/></svg></span>';
 const avatarOf=r=>r.avatar||(r.login.startsWith('oc:')?'https://opencollective.com/static/images/default-guest-logo.svg':`https://github.com/${r.login}.png`);
 const LABEL={discussion_comment:'Discussion comment',issue_comment:'Issue comment',pr_comment:'PR comment',discussion_open:'Started discussion',discussion_answer:'Accepted answer',issue_open:'Opened issue',issue_confirmed:'Issue confirmed',issue_fixed:'Issue fixed',pr_open:'Opened PR',pr_merged:'PR merged',pr_closes_issue:'PR closes issue',pr_tests:'PR adds tests',first_merged_pr:'First merged PR',review_approve:'Approved',review_changes:'Requested changes',review_comment:'Review comments',merge_other:'Merged a PR',main_fixed:'Fixed main',revert_merged:'Revert merged',issue_triaged:'Triaged an issue',issue_closed:'Closed an issue',pr_shepherd:'Shepherded a PR',review_first_fast:'First review within 24h',release_published:'Published a release',break_approver:'Approved a break',backer_contribution:'Open Collective contribution',break_author:'Broke main',break_merger:'Merged a break',break_self_fix:'Fixed own break',spam:'Spam/invalid'};
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
@@ -422,8 +425,8 @@ function render(){
     const lead=leaders.has(r.login),rk=rankBy==='steward'?r.steward_rank:rankBy==='backer'?r.backer_rank:rankBy==='total'?totRank[r.login]:r.rank;
     h+=`<tr class="row${lead?' lead':''}" onclick="tog(${i})"><td class="rank">${r.eligible&&rk?(lead?'<span class="gold">1</span>':rk):'&mdash;'}</td>`+
       // Icon badges share one column, flowing from its left edge (core
-      // shield, then 1st); the text labels stay beside the name.
-      `<td class="ic">${r.core?CORE_ICON:''}${firstIcon(r)}</td>`+
+      // shield or bot, then 1st); the text labels stay beside the name.
+      `<td class="ic">${r.core?CORE_ICON:''}${r.role==='agent'?BOT_ICON:''}${firstIcon(r)}</td>`+
       `<td><div class="who"><img src="${esc(avatarOf(r))}" alt="" loading="lazy"><b>${esc(r.name||r.login)}</b>${backers.has(r.login)?`<span class="badge backer" title="${r.login.startsWith('oc:')?'Supports AetherSDR on Open Collective (no linked GitHub account)':'Supports AetherSDR on Open Collective'}">BACKER</span>`:''}${r.eligible?'':r.role==='agent'?`<span class="badge" title="The project's AI agent: scored and shown, but not eligible to win">AI AGENT</span>`:`<span class="badge" title="Maintainer: scored and shown, but not eligible to win">MAINTAINER</span>`}</div></td>`+
       `<td class="pts${tot(r)<0?' neg':''}${rankBy==='total'?'':' soft'}">${tot(r)}</td>`+
       `<td class="pts${r.points<0?' neg':''}${rankBy==='contributor'?'':' soft'}">${r.points}</td><td class="pts${r.steward<0?' neg':''}${rankBy==='steward'?'':' soft'}">${r.steward||'<span class="zero">·</span>'}</td>`+
@@ -505,9 +508,10 @@ function renderStack(){
   document.getElementById('rules-stack').innerHTML=h;
 }
 function badgeIcons(){
-  const f=document.getElementById('badge-first'),c=document.getElementById('badge-core');
+  const f=document.getElementById('badge-first'),c=document.getElementById('badge-core'),b=document.getElementById('badge-bot');
   if(f&&!f.innerHTML)f.innerHTML=FIRST_ICON.replace('__T__','First-time contributor');
   if(c&&!c.innerHTML)c.innerHTML=CORE_ICON;
+  if(b&&!b.innerHTML)b.innerHTML=BOT_ICON;
 }
 function openRules(){badgeIcons();renderRules();renderAchievements();document.getElementById('rules-modal').classList.add('show');document.body.style.overflow='hidden'}
 function closeRules(){document.getElementById('rules-modal').classList.remove('show');document.body.style.overflow=''}
