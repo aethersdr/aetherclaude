@@ -9,6 +9,11 @@ under a random label, then dispatches macos-backup.yml. The Macs are asked in
 the configured order. If none is free (busy, asleep, away or on battery),
 nothing is dispatched, so nothing ever waits for one.
 
+A Mac with a "label" instead of an address has permanent runners under that
+label. It gets the same commits, without a VM. If none of its runners takes a
+job, or the job ends without a verdict, the job is given back and that Mac is
+left alone for a while.
+
 Runs as ac-mac-ci.service. Its token cannot write to the repository, so the
 macos-backup branch is moved by hand when main's copy of the workflow changes;
 until then no job starts.
@@ -39,12 +44,16 @@ POLL = 120
 LOOKBACK_H = 3
 HOSTED_JOBS = 5         # macOS jobs GitHub runs at a time
 JOB_LIMIT = 60 * 60
+PICKUP = 5 * 60         # how long a permanent runner may take to accept a job
+AWAY = 30 * 60          # and how long its Mac is left alone if it didn't
 CREDS = Path(os.environ.get('CREDENTIALS_DIRECTORY', '/nonexistent'))
 STATE = Path(os.environ.get('STATE_DIRECTORY', '/nonexistent'))
 SHA = re.compile(r'[0-9a-f]{40}')
 lock = threading.Lock()
 active = {}     # commit that gets the status -> the Mac building it
 cache = {}
+away = {}       # Mac with permanent runners -> not to be asked before this time
+given_back = {} # commit a Mac didn't build -> whether poll has put it back
 
 
 def log(*a):
@@ -52,7 +61,7 @@ def log(*a):
 
 
 def config():
-    """{"runner_group": 1, "macs": [{"name", "address", "slots"}, ...]}, best Mac first."""
+    """{"runner_group": 1, "macs": [{"name", "address" or "label", "slots"}, ...]}, best Mac first."""
     return json.loads((CREDS / 'config').read_text())
 
 
@@ -199,6 +208,8 @@ def mac_ready(name, mac):
     Tailscale's SSH server doesn't pass on exit codes."""
     if list(active.values()).count(name) >= mac['slots']:
         return 'busy'
+    if 'label' in mac:
+        return 'away' if time.time() < away.get(name, 0) else ''
     try:
         p = subprocess.run(ssh(mac, 'bin/vmjob ready'), capture_output=True, text=True,
                            stdin=subprocess.DEVNULL, timeout=30)
@@ -263,6 +274,47 @@ def run_job(name, status_sha, build_sha, what):
                 active.pop(status_sha, None)
 
 
+def run_permanent(name, status_sha, build_sha, what):
+    """run_job for a Mac with permanent runners."""
+    run = None
+    try:
+        label = macs()[name]['label']
+        run = gh(f'repos/{REPO}/actions/workflows/{WORKFLOW}/dispatches', 'POST',
+                 {'ref': BRANCH, 'return_run_details': True,
+                  'inputs': {'status_sha': status_sha, 'build_sha': build_sha, 'runner_label': label}})['workflow_run_id']
+        log(f'dispatched {what} to {name} as run {run}')
+        began, job = time.time(), {}
+        while job.get('status') != 'completed':
+            time.sleep(30)
+            waited = time.time() - began
+            try:
+                jobs = gh(f'repos/{REPO}/actions/runs/{run}/jobs')['jobs']
+                job = next((j for j in jobs if j['name'] == 'check-macos-backup'), {})
+            except RuntimeError as e:
+                log(f'run {run}:', e)
+            else:
+                if waited > PICKUP and job.get('status') in (None, 'queued'):
+                    raise RuntimeError('no runner took it')
+            if waited > JOB_LIMIT + 300:
+                raise RuntimeError('took too long')
+        if job['conclusion'] != 'success' and not any(
+                s['name'].startswith('Record that') and s['conclusion'] == 'success' for s in job['steps']):
+            raise RuntimeError('ended without a verdict')
+        log(f'finished {what}')
+    except Exception as e:                       # one bad job must not stop the service
+        log(f'FAILED {what} on {name}: {e}')
+        away[name] = time.time() + AWAY
+        given_back.setdefault(status_sha, False)
+        if run:
+            try:
+                gh(f'repos/{REPO}/actions/runs/{run}/cancel', 'POST')
+            except RuntimeError:
+                pass                             # already over
+    finally:
+        with lock:
+            active.pop(status_sha, None)
+
+
 def cleanup(label, runner_id):
     """Cancel a run nobody can pick up any more and drop an unused runner."""
     try:
@@ -285,7 +337,8 @@ def cleanup(label, runner_id):
 def start(name, job):
     with lock:
         active[job[0]] = name
-    threading.Thread(target=run_job, args=(name, *job), daemon=True).start()
+    run = run_permanent if 'label' in macs()[name] else run_job
+    threading.Thread(target=run, args=(name, *job), daemon=True).start()
 
 
 def by_hand():
@@ -319,6 +372,10 @@ def poll(said):
         return why
     by_hand()
     done = load()
+    for sha in [s for s, back in given_back.items() if not back]:
+        given_back[sha] = True                   # once: a second time it stays done
+        done.pop(sha, None)
+        save(done)
     given_up = candidates(done)
     waiting, over = overflow(done)
     for run in given_up + waiting:

@@ -245,7 +245,8 @@ Macs when GitHub has more macOS jobs than it runs at a time, or had no Mac for a
 
 - `/etc/aetherclaude/mac-ci/config.json` (the Macs and the runner group; format in
   `config()`) and `known_hosts` beside it, plus a drop-in for the unit with an
-  `IPAddressAllow=` for each Mac
+  `IPAddressAllow=` for each Mac. A Mac with permanent runners is listed by their
+  label instead of an address, and needs neither
 - `bin/ac-secrets.sh set mac-ci-ssh-key` and `bin/ac-secrets.sh set mac-ci-token`.
   The token is a fine-grained one for AetherSDR: Actions write, Contents and Pull
   requests read, and the organization's Self-hosted runners write
