@@ -246,7 +246,8 @@ tr.ev td{background:rgba(6,11,19,.55)}
 <h3>Who is ranked</h3>
 <ul><li><b>Community contributors and org members</b> are ranked and can be named contributor of the week.</li>
 <li><b>The maintainer</b> is scored the same way, penalties included, and shown in the standings, but can't win.</li>
-<li><b>Bots</b> (the AetherClaude agent, Dependabot, Copilot) aren't ranked. Their PRs still count for the people who review and merge them.</li></ul>
+<li><b>AetherClaude</b>, the project's AI agent, is scored the same way and shown with its full history, but can't win. Its row covers both of its GitHub accounts, <code>aethersdr-agent</code> and <code>AetherClaude</code>. It never takes points from anyone: your first review or first label counts even if the agent was there before you.</li>
+<li><b>Other bots</b> (Dependabot, Copilot) aren't shown. PRs by bots still count for the people who review and merge them.</li></ul>
 <h3>Earning points</h3><p>There are two separate scores. Every action counts toward exactly one of them.</p><div id="rules-earn"></div>
 <h3>How points stack: from issue to merged PR</h3>
 <p>Points add up along the way, and several people earn from the same fix. Follow one bug through:</p>
@@ -272,7 +273,7 @@ tr.ev td{background:rgba(6,11,19,.55)}
 <ul><li><span id="badge-first"></span> <b>1st</b>: did something for the first time ever that week (first issue, comment, PR, merged PR, review, donation…). Hover it to see which. Welcome!</li>
 <li><span id="badge-core"></span> <b>Core dev team.</b></li>
 <li><span class="badge backer">BACKER</span> supports AetherSDR on Open Collective.</li>
-<li><span class="badge">MAINTAINER</span> scored and shown, but can't win.</li></ul>
+<li><span class="badge">MAINTAINER</span> and <span class="badge">AI AGENT</span> scored and shown, but can't win.</li></ul>
 <h3>Achievements</h3>
 <p>Cards earned once and kept for good, shown in each person's bio. The number in the corner is how many times (or, for DXCC, the tier), and the letter in the corner is the card's family. The six families spell <b>A.E.T.H.E.R.</b>: <b>A</b>uthority (the CODEOWNERS tiers, as licence classes, and the ultimate card, Admin Merge), <b>E</b>ndurance (sticking with it), <b>T</b>roubleshooting (breaking main and putting the fire out), <b>H</b>elping (reviewing, talking and bringing others along), <b>E</b>ngineering (building and shipping) and <b>R</b>esources (supporting the project). Yes, breaking main earns one too. Hover a card for when and where it was earned.</p>
 <div class="cats" id="rules-ach"></div>
@@ -423,7 +424,7 @@ function render(){
       // Icon badges share one column, flowing from its left edge (core
       // shield, then 1st); the text labels stay beside the name.
       `<td class="ic">${r.core?CORE_ICON:''}${firstIcon(r)}</td>`+
-      `<td><div class="who"><img src="${esc(avatarOf(r))}" alt="" loading="lazy"><b>${esc(r.name||r.login)}</b>${backers.has(r.login)?`<span class="badge backer" title="${r.login.startsWith('oc:')?'Supports AetherSDR on Open Collective (no linked GitHub account)':'Supports AetherSDR on Open Collective'}">BACKER</span>`:''}${r.eligible?'':`<span class="badge" title="Maintainer: scored and shown, but not eligible to win">MAINTAINER</span>`}</div></td>`+
+      `<td><div class="who"><img src="${esc(avatarOf(r))}" alt="" loading="lazy"><b>${esc(r.name||r.login)}</b>${backers.has(r.login)?`<span class="badge backer" title="${r.login.startsWith('oc:')?'Supports AetherSDR on Open Collective (no linked GitHub account)':'Supports AetherSDR on Open Collective'}">BACKER</span>`:''}${r.eligible?'':r.role==='agent'?`<span class="badge" title="The project's AI agent: scored and shown, but not eligible to win">AI AGENT</span>`:`<span class="badge" title="Maintainer: scored and shown, but not eligible to win">MAINTAINER</span>`}</div></td>`+
       `<td class="pts${tot(r)<0?' neg':''}${rankBy==='total'?'':' soft'}">${tot(r)}</td>`+
       `<td class="pts${r.points<0?' neg':''}${rankBy==='contributor'?'':' soft'}">${r.points}</td><td class="pts${r.steward<0?' neg':''}${rankBy==='steward'?'':' soft'}">${r.steward||'<span class="zero">·</span>'}</td>`+
       `<td class="pts${rankBy==='backer'?'':' soft'}">${r.backer||'<span class="zero">·</span>'}</td>`+
@@ -741,7 +742,7 @@ function bioHtml(r){
   const c=b.counts||{},n=x=>(x||0).toLocaleString();
   const stat=(v,l)=>`<div class="stat"><b>${v}</b><span>${l}</span></div>`;
   const badges=[r.core?'<span class="chip" style="color:var(--accent-bright);border-color:var(--accent)">Core dev team</span>':'',
-    r.role==='maintainer'?'<span class="chip">Maintainer</span>':'',b.donated>0?'<span class="chip" style="color:var(--gold);border-color:var(--gold)">Backer</span>':''].join('');
+    r.role==='maintainer'?'<span class="chip">Maintainer</span>':r.role==='agent'?'<span class="chip">AI agent</span>':'',b.donated>0?'<span class="chip" style="color:var(--gold);border-color:var(--gold)">Backer</span>':''].join('');
   const aw=b.awards||{},AW={contributor:'Contributor',steward:'Steward',backer:'Backer'};
   const awards=Object.keys(AW).filter(k=>aw[k]).map(k=>`<div>&#9733; ${AW[k]} of the week &times;${aw[k].count} <span class="dim">&middot; latest ${esc(aw[k].latest)}</span></div>`).join('');
   return `<div class="bio"><div class="hd"><span class="av"><img src="${esc(b.avatar||avatarOf(r))}" alt=""></span>`+
