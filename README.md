@@ -241,7 +241,7 @@ contributor's fork needs a second one, a classic token of the same account with 
 the `public_repo` scope: the same command with `set-fork-token`.
 
 `ac-mac-ci.service` starts AetherSDR's `macos-backup.yml` on the maintainer's own
-Macs when GitHub had no Mac for a commit; see `bin/mac_ci.py`. It needs, as root:
+Macs when GitHub has more macOS jobs than it runs at a time, or had no Mac for a commit; see `bin/mac_ci.py`. It needs, as root:
 
 - `/etc/aetherclaude/mac-ci/config.json` (the Macs and the runner group; format in
   `config()`) and `known_hosts` beside it, plus a drop-in for the unit with an
