@@ -40,9 +40,15 @@ MAINTAINERS = {'ten9876'}
 # win (only the maintainer is excluded). Compared case-insensitively.
 CORE_TEAM = {c.lower() for c in ('ten9876', 'jensenpat', 'rfoust', 'NF0T', 'nigelfenton', 'K5PTB', 'Ozy311',
                                  'chibondking', 'on8st')}           # scored and shown, never eligible to win
-# Not ranked. AetherClaude is the agent's GitHub user account (its PRs are
-# opened under it as well as under the App); claude is the account commits
-# co-authored by Claude are attributed to. Compared case-insensitively.
+# The agent works under two GitHub accounts, its App and its user account
+# (approvals and merges). They are one row: scored and shown, never eligible
+# to win. What it does takes nothing away from the people it works with: a
+# person's first review or triage counts even when the agent was there before.
+AGENT = 'AetherClaude'
+AGENT_ACCOUNTS = {AGENT.lower(), 'aethersdr-agent', 'aethersdr-agent[bot]'}
+# Not people. All but the agent stay out of the standings; claude is the
+# account commits co-authored by Claude are attributed to. Compared
+# case-insensitively.
 BOTS = {b.lower() for b in ('aethersdr-agent[bot]', 'aethersdr-agent', 'AetherClaude', 'claude',
                             'dependabot[bot]', 'dependabot', 'Copilot', 'copilot-pull-request-reviewer[bot]',
                             'github-actions[bot]')}
@@ -338,6 +344,11 @@ def role_of(login, user_type=None):
     if user_type == 'Bot' or login.lower() in BOTS or login.endswith('[bot]'):
         return 'bot'
     return 'maintainer' if login in MAINTAINERS else 'contributor'
+
+
+def who(login):
+    """The agent's accounts as one; everyone else as they are."""
+    return AGENT if login and login.lower() in AGENT_ACCOUNTS else login
 
 
 def collect_reviews(gh, db, n):
@@ -1123,17 +1134,18 @@ def collect(gh, db, since):
 # ── Scoring (pure function of the stored facts) ──────────────────────────
 def score(db):
     led = []   # (login, rule, at, ref, note)
+    db.create_function('who', 1, who, deterministic=True)
 
     def add(login, rule, at, ref, note='', pts=None):
-        if login and role_of(login, (db.execute('SELECT kind FROM people WHERE login=?', (login,)).fetchone() or [None])[0]) != 'bot':
+        if login == AGENT or login and role_of(login, (db.execute('SELECT kind FROM people WHERE login=?', (login,)).fetchone() or [None])[0]) != 'bot':
             led.append((login, rule, at, ref, note) + ((pts,) if pts is not None else ()))
 
     items = {(t, n): dict(zip(('author', 'created_at', 'closed_at', 'state_reason', 'labels', 'title', 'merged_at',
                                'merged_by', 'head_sha', 'merge_sha', 'closes', 'touches_tests'), rest))
-             for t, n, *rest in db.execute('SELECT type, number, author, created_at, closed_at, state_reason, labels,'
-                                           ' title, merged_at, merged_by, head_sha, merge_sha, closes, touches_tests FROM items')}
+             for t, n, *rest in db.execute('SELECT type, number, who(author), created_at, closed_at, state_reason, labels,'
+                                           ' title, merged_at, who(merged_by), head_sha, merge_sha, closes, touches_tests FROM items')}
     labels = defaultdict(list)
-    for n, lab, actor, at in db.execute('SELECT number, label, actor, at FROM labels'):
+    for n, lab, actor, at in db.execute('SELECT number, label, who(actor), at FROM labels'):
         labels[n].append((lab, actor, at))
 
     spam = set()
@@ -1171,10 +1183,10 @@ def score(db):
                 if (it['title'] or '').startswith('Revert '):
                     add(it['author'], 'revert_merged', it['merged_at'], f'pr#{n}')
 
-    for login, num, at in db.execute('SELECT login, number, merged_at FROM first_merges'):
+    for login, num, at in db.execute('SELECT who(login), number, MIN(merged_at) FROM first_merges GROUP BY who(login)'):
         add(login, 'first_merged_pr', at, f'pr#{num}')
 
-    for n, login, at in db.execute('SELECT number, login, at FROM answers'):
+    for n, login, at in db.execute('SELECT number, who(login), at FROM answers'):
         add(login, 'discussion_answer', at, f'discussion#{n}')
 
     # Reviews: one scored review per reviewer per PR per day, the best state
@@ -1187,7 +1199,7 @@ def score(db):
         threads[rid][1 if reply else 0] += 1
     best, replies = {}, []
     for rid, pr, login, state, commit_id, at, body_len in db.execute(
-            'SELECT id, pr, login, state, commit_id, submitted_at, body_len FROM reviews'):
+            'SELECT id, pr, who(login), state, commit_id, submitted_at, body_len FROM reviews'):
         it = items.get(('pr', pr))
         if not at or not it or state in ('PENDING', 'DISMISSED'):
             continue
@@ -1218,7 +1230,8 @@ def score(db):
             add(login, 'review_first_fast', at, f'pr#{pr}', 'first review within 24h')
 
     # Triage: the first label someone other than the author (and not a bot)
-    # puts on an issue.
+    # puts on an issue. The agent's counts when it was there first, beside
+    # the first person's.
     for n, evs in labels.items():
         it = items.get(('issue', n))
         if not it or ('issue', n) in spam:
@@ -1227,15 +1240,18 @@ def score(db):
                      and role_of(actor) != 'bot' and lab not in NON_TRIAGE_LABELS)
         if tri:
             add(tri[0][1], 'issue_triaged', tri[0][0], f'issue#{n}')
+        agent = min((at for lab, actor, at in evs if actor == AGENT != it['author'] and lab not in NON_TRIAGE_LABELS), default=None)
+        if agent and (not tri or agent < tri[0][0]):
+            add(AGENT, 'issue_triaged', agent, f'issue#{n}')
 
     # Cleanup: closing someone else's issue by hand (as a duplicate, not
     # planned, or already fixed). Closes done by a merged PR are the PR's.
     fixed_by_pr = {c for (t, n), it in items.items() if t == 'pr' and it['merged_at']
                    for c in json.loads(it['closes'] or '[]')}
     done, per_day = set(), defaultdict(int)
-    for cid, n, actor, at, reason, commit_id in db.execute('SELECT * FROM closes ORDER BY at'):
+    for cid, n, actor, at, reason, commit_id in db.execute('SELECT id, number, who(actor), at, state_reason, commit_id FROM closes ORDER BY at'):
         it = items.get(('issue', n))
-        if (not it or not actor or actor == it['author'] or role_of(actor) == 'bot' or commit_id
+        if (not it or not actor or actor == it['author'] or actor != AGENT and role_of(actor) == 'bot' or commit_id
                 or n in fixed_by_pr or (actor, n) in done):
             continue
         if per_day[(actor, at[:10])] >= CAP_ISSUE_CLOSES_PER_DAY:
@@ -1245,10 +1261,10 @@ def score(db):
         add(actor, 'issue_closed', at, f'issue#{n}', (reason or 'closed').replace('_', ' '))
 
     # Shepherding: pushing commits to someone else's PR before it merged.
-    for pr, who in db.execute('SELECT pr, IFNULL(author, committer) FROM pr_commits GROUP BY pr, IFNULL(author, committer)'):
+    for pr, pusher in db.execute('SELECT DISTINCT pr, who(IFNULL(author, committer)) FROM pr_commits'):
         it = items.get(('pr', pr))
-        if it and it['merged_at'] and who and who not in ('web-flow', it['author']) and role_of(who) != 'bot':
-            add(who, 'pr_shepherd', it['merged_at'], f'pr#{pr}')
+        if it and it['merged_at'] and pusher and pusher not in ('web-flow', it['author']):
+            add(pusher, 'pr_shepherd', it['merged_at'], f'pr#{pr}')
 
     # Financial support: 10 points per dollar (USD), refunds excluded.
     try:
@@ -1283,7 +1299,7 @@ def score(db):
     # commenting or replying on that PR the same day.
     for (login, pr, day) in best:
         thread_day[(login, 'pr', pr, day)] = CAP_COMMENT_PER_THREAD_DAY
-    stream = sorted(list(db.execute('SELECT id, type, number, login, created_at, substantive FROM comments')) + replies,
+    stream = sorted(list(db.execute('SELECT id, type, number, who(login), created_at, substantive FROM comments')) + replies,
                     key=lambda c: c[4] or '')
     for cid, t, n, login, at, subst in stream:
         it = items.get((t, n))
@@ -1373,13 +1389,13 @@ def score(db):
         if it.get('merged_by'):
             roles[it['merged_by']].add('break_merger')
         approvers = {login for login, state, commit_id in
-                     db.execute('SELECT login, state, commit_id FROM reviews WHERE pr=?', (b['pr'],))
+                     db.execute('SELECT who(login), state, commit_id FROM reviews WHERE pr=?', (b['pr'],))
                      if state == 'APPROVED' and commit_id == it.get('head_sha') and login != it.get('author')}
         for login in approvers:
             roles[login].add('break_approver')
         # An admin merge (no one else approved the commit that merged) is
         # the merger approving it, their own PR included.
-        if not approvers and it.get('merged_by') and role_of(it['merged_by']) != 'bot':
+        if not approvers and it.get('merged_by'):
             roles[it['merged_by']].add('break_approver')
         for login, rs in roles.items():
             # Authoring and approving are separate faults, so the author
@@ -1465,18 +1481,19 @@ def bios(db, led, logins=None):
     people = {l: (k, a, n) for l, k, a, n in db.execute('SELECT login, kind, avatar, display_name FROM people')}
     for l, row in BACKER_PEOPLE.items():
         people.setdefault(l, (row[0], row[2], row[3]))
+    db.create_function('who', 1, who, deterministic=True)
     count = lambda sql: dict(db.execute(sql))
-    issues = count("SELECT author, COUNT(*) FROM items WHERE type='issue' GROUP BY author")
-    prs = count("SELECT author, COUNT(*) FROM items WHERE type='pr' GROUP BY author")
-    merged = count("SELECT author, COUNT(*) FROM items WHERE type='pr' AND merged_at IS NOT NULL GROUP BY author")
-    discussions = count("SELECT author, COUNT(*) FROM items WHERE type='discussion' GROUP BY author")
-    comments = count('SELECT login, COUNT(*) FROM comments GROUP BY login')
-    reviewed = count("SELECT r.login, COUNT(DISTINCT r.pr) FROM reviews r JOIN items i ON i.type='pr' AND i.number=r.pr"
-                     " WHERE r.login!=i.author AND r.state NOT IN ('PENDING','DISMISSED') GROUP BY r.login")
-    merges = count("SELECT merged_by, COUNT(*) FROM items WHERE type='pr' AND merged_at IS NOT NULL"
-                   " AND merged_by!=author GROUP BY merged_by")
+    issues = count("SELECT who(author), COUNT(*) FROM items WHERE type='issue' GROUP BY 1")
+    prs = count("SELECT who(author), COUNT(*) FROM items WHERE type='pr' GROUP BY 1")
+    merged = count("SELECT who(author), COUNT(*) FROM items WHERE type='pr' AND merged_at IS NOT NULL GROUP BY 1")
+    discussions = count("SELECT who(author), COUNT(*) FROM items WHERE type='discussion' GROUP BY 1")
+    comments = count('SELECT who(login), COUNT(*) FROM comments GROUP BY 1')
+    reviewed = count("SELECT who(r.login), COUNT(DISTINCT r.pr) FROM reviews r JOIN items i ON i.type='pr' AND i.number=r.pr"
+                     " WHERE who(r.login)!=who(i.author) AND r.state NOT IN ('PENDING','DISMISSED') GROUP BY 1")
+    merges = count("SELECT who(merged_by), COUNT(*) FROM items WHERE type='pr' AND merged_at IS NOT NULL"
+                   " AND who(merged_by)!=who(author) GROUP BY 1")
     areas = defaultdict(lambda: defaultdict(int))
-    for author, labels in db.execute("SELECT author, labels FROM items WHERE type IN ('issue','pr') AND labels!='[]'"):
+    for author, labels in db.execute("SELECT who(author), labels FROM items WHERE type IN ('issue','pr') AND labels!='[]'"):
         for lab in json.loads(labels or '[]'):
             if lab.lower() not in NON_AREA_LABELS and not lab.lower().startswith(('priority', 'size', 'status')):
                 areas[author][lab] += 1
@@ -1583,8 +1600,9 @@ BREAK_RULES = {'break_author', 'break_approver', 'break_merger'}
 def achievements(db, led, now=None):
     """login -> [{id, at, ref?, count?, tier?}] for every badge earned."""
     now = now or datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    db.create_function('who', 1, who, deterministic=True)
     items = {(t, n): (a, json.loads(l or '[]'), m, json.loads(c or '[]')) for t, n, a, l, m, c in
-             db.execute('SELECT type, number, author, labels, merged_at, closes FROM items')}
+             db.execute('SELECT type, number, who(author), labels, merged_at, closes FROM items')}
     merged_at = defaultdict(list)   # author -> merge times, for "newcomer"
     for (t, n), (a, _, m, _c) in items.items():
         if t == 'pr' and m:
@@ -1598,11 +1616,11 @@ def achievements(db, led, now=None):
     # Merges into main that no one but the author approved first: main
     # requires an approval, so only an admin override gets these through.
     approved = defaultdict(list)
-    for pr, login, at in db.execute("SELECT pr, login, submitted_at FROM reviews WHERE state='APPROVED'"):
-        if role_of(login) != 'bot':
+    for pr, login, at in db.execute("SELECT pr, who(login), submitted_at FROM reviews WHERE state='APPROVED'"):
+        if login == AGENT or role_of(login) != 'bot':
             approved[pr].append((login, at))
     admin = defaultdict(list)
-    for n, author, by_, at in db.execute("SELECT number, author, merged_by, merged_at FROM items WHERE type='pr'"
+    for n, author, by_, at in db.execute("SELECT number, who(author), who(merged_by), merged_at FROM items WHERE type='pr'"
                                          " AND merged_at IS NOT NULL AND base='main' ORDER BY merged_at"):
         if by_ and not any(l != author and a and a <= at for l, a in approved.get(n, ())):
             admin[by_].append((at, f'pr#{n}'))
@@ -1776,7 +1794,7 @@ def standings(db, led, start=None, end=None):
     for login, r in rows.items():
         kind, role, avatar, name = people.get(login, ('User', None, '', None))
         if role != 'contributor' or kind != 'Backer':
-            role = role_of(login, kind)   # current rules, not the role stored when first seen
+            role = 'agent' if login == AGENT else role_of(login, kind)   # current rules, not the role stored when first seen
         steward = sum(e['points'] for e in r['events'] if e['rule'] in STEWARD_RULES)
         backer = sum(e['points'] for e in r['events'] if e['rule'] in BACKER_RULES)
         # Penalty points per board, as positive amounts. They count against
