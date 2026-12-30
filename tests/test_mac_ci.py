@@ -240,7 +240,8 @@ class Job(Case):
     def test_dispatched_once_the_runner_is_up(self):
         sent, runner = self.job(['RUNNER-STARTED\n', 'done\n'])
         self.assertEqual(runner['runner_group_id'], 3)
-        self.assertRegex(runner['name'], '^aether-mac-[0-9a-f]{32}$')
+        self.assertRegex(runner['name'], '^one-[0-9a-f]{12}$')     # says which Mac it is
+        self.assertRegex(runner['labels'][0], '^aether-mac-[0-9a-f]{32}$')
         self.assertEqual([s[2] for s in sent], [{'ref': mc.BRANCH, 'inputs': {
             'status_sha': HEAD, 'build_sha': MERGE, 'runner_label': runner['labels'][0]}}])
 

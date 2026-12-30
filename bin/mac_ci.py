@@ -248,7 +248,7 @@ def run_job(name, status_sha, build_sha, what):
         conf = config()
         mac = {m['name']: m for m in conf['macs']}[name]
         jit = gh(f'orgs/{ORG}/actions/runners/generate-jitconfig', 'POST',
-                 {'name': label, 'runner_group_id': conf['runner_group'], 'labels': [label],
+                 {'name': f'{name}-{label[11:23]}', 'runner_group_id': conf['runner_group'], 'labels': [label],
                   'work_folder': '/Users/runner/work'})
         runner_id = jit['runner']['id']
         # The one-use registration goes over stdin, never on a command line.

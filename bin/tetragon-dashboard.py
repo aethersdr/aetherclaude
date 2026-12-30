@@ -3448,7 +3448,10 @@ ACTIVE_JOBS_RETAIN_SECS = 7 * 86400
 ACTIVE_JOBS_BUCKET_SECS = 300
 ACTIVE_JOBS_SNAPSHOT = f'{AC_STATE}/active-jobs.json'
 ACTIVE_JOBS_OS = ('linux', 'windows', 'macos')
-ACTIVE_JOBS_MACBOOK = 'macbook'   # the maintainer's own Macs: tracked, but outside the limit
+ACTIVE_JOBS_MACBOOK = 'macbook'   # the maintainers' own Macs: tracked, but outside the limit
+# Those Macs: how their runners' names begin, the name shown, and how many jobs
+# each takes at once (mac-ci/config.json on this host).
+OWN_MACS = (('macbook', 'M3 Max', 2), ('macfarm', 'MacFarm', 4), ('mini', 'Mac mini', 1))
 _active_jobs_lock = threading.Lock()
 _active_jobs_jobs = {}     # job id -> {'status','os','name','run_id','created_at','started_at','seen'}
 _active_jobs_done = {}     # job id -> when its completed event/poll arrived (out-of-order guard)
@@ -3473,6 +3476,12 @@ def _active_jobs_os(labels):
     if any(x.startswith('windows') for x in ls):
         return 'windows'
     return 'linux'
+
+
+def _own_mac(job):
+    """Which of OWN_MACS runs this job, None if it doesn't say."""
+    name = (job.get('runner_name') or '').lower()
+    return next((k for k, _, _ in OWN_MACS if name.startswith(k + '-')), None)
 
 
 def _active_jobs_status(s):
@@ -3509,7 +3518,7 @@ def active_jobs_webhook(payload, now=None):
             w = _iso_secs(job.get('created_at') or '', job.get('started_at') or '')
             if w is not None and osn != ACTIVE_JOBS_MACBOOK:
                 _active_jobs_waits.append((now, w, osn))
-        _active_jobs_jobs[jid] = {'status': st, 'os': osn, 'name': job.get('name', ''),
+        _active_jobs_jobs[jid] = {'status': st, 'os': osn, 'name': job.get('name', ''), 'mac': _own_mac(job),
                              'workflow': job.get('workflow_name') or '', 'branch': job.get('head_branch') or '',
                              'run_id': job.get('run_id'), 'created_at': job.get('created_at'),
                              'started_at': job.get('started_at') if st == 'in_progress' else None,
@@ -3590,7 +3599,7 @@ def active_jobs_reconcile(get, now=None):
                     osn, st = _active_jobs_os(j.get('labels')), _active_jobs_status(j.get('status'))
                     if osn is None or st is None:
                         continue
-                    fresh[j['id']] = {'status': st, 'os': osn, 'name': j.get('name', ''),
+                    fresh[j['id']] = {'status': st, 'os': osn, 'name': j.get('name', ''), 'mac': _own_mac(j),
                                       'workflow': j.get('workflow_name') or r.get('name') or '',
                                       'branch': j.get('head_branch') or r.get('head_branch') or '',
                                       'run_id': j.get('run_id'), 'created_at': j.get('created_at'),
@@ -3682,7 +3691,7 @@ def active_jobs_summary(now=None):
     with _active_jobs_lock:
         c, oldest = _active_jobs_counts()
         running = _active_jobs_list()
-        macbook = [{'name': j.get('name', ''), 'workflow': j.get('workflow') or '', 'started_at': j.get('started_at')}
+        macbook = [{'name': j.get('name', ''), 'mac': j.get('mac'), 'workflow': j.get('workflow') or '', 'started_at': j.get('started_at')}
                    for j in _active_jobs_jobs.values()
                    if j['os'] == ACTIVE_JOBS_MACBOOK and j['status'] == 'in_progress']
         ev = _active_jobs_meta['events_24h']
@@ -3708,7 +3717,7 @@ def active_jobs_summary(now=None):
         'active': sum(v['active'] for v in c.values()),
         'queued': sum(v['queued'] for v in c.values()),
         'by_os': c, 'oldest_queued_at': oldest, 'jobs': running,
-        'macbook_jobs': macbook, **meta,
+        'macbook_jobs': macbook, 'own_macs': [{'id': k, 'name': n, 'places': p} for k, n, p in OWN_MACS], **meta,
         'sample_secs': ACTIVE_JOBS_SAMPLE_SECS, 'bucket_secs': ACTIVE_JOBS_BUCKET_SECS,
         # [bucket start, peak active, mean active, peak queued, peak macOS active, mean queued]
         'history': _active_jobs_buckets(hist),
@@ -7487,6 +7496,7 @@ HTML = r"""<!DOCTYPE html>
   --good:#27a86f; --warn:#b3831c; --crit:#e8506a;
   --cat-blue:#2f96ea; --cat-teal:#21a184; --cat-violet:#a878e0;
   --cat-amber:#bd7c20; --cat-rose:#e85578; --cat-orange:#f0803c;
+  --mac-m3:#ea5202; --mac-farm:#495cc9; --mac-mini:#984c70;
   --radius:16px; --radius-sm:11px;
   --sans:-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,Roboto,'Helvetica Neue',Arial,sans-serif;
   --mono:'SF Mono','JetBrains Mono','Fira Code',ui-monospace,Menlo,Consolas,monospace;
@@ -7668,6 +7678,8 @@ body.view-ops #view-exec{display:none}
 .aj-q{font-size:13px;font-weight:600;color:var(--warn)}
 .aj-slots{display:flex;gap:3px;margin:6px 0 8px}
 .aj-slot{flex:1;min-width:0;height:18px;border-radius:3px;background:var(--bg-2);border:1px solid var(--line);font:700 12px/16px system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI","Helvetica Neue",Arial,sans-serif;letter-spacing:.01em;color:#fff;text-shadow:0 1px 1px rgba(0,0,0,.35);text-align:center;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;padding:0 2px}
+.aj-slots.own{margin-top:-4px}
+.aj-own{background:none;color:var(--muted-dim);text-shadow:none;font-weight:500}
 .aj-leg{display:flex;gap:16px;flex-wrap:wrap;font-size:12px;color:var(--ink-soft);margin-bottom:12px}
 .aj-leg i{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px;vertical-align:baseline}
 .aj-chart{width:100%;display:block}
@@ -8357,6 +8369,21 @@ function ajJobTip(j,osName){
   const run=m==null?'':m<1?'started under a minute ago':`running ${m} min`;
   return t([src,what,[osName,run].filter(Boolean).join(', ')].filter(Boolean).join('\n')).replace(/\n/g,'&#10;');
 }
+// Our own Macs, one cell per place, coloured by Mac. Their jobs don't take a
+// hosted slot. A job started by hand can go over a Mac's places: it gets a cell too.
+const AJ_MAC={macbook:'var(--mac-m3)',macfarm:'var(--mac-farm)',mini:'var(--mac-mini)'};
+function ajOwnRow(macs,jobs){
+  const cell=(name,c,j)=>{
+    if(!j)return `<div class="aj-slot aj-own" style="border-color:${c}" title="${ajAttr(name)}: no job in this place">${esc(name)}</div>`;
+    const run=j.started_at?mciDur((Date.now()-new Date(j.started_at))/1000):'';
+    const tip=[[j.workflow,j.name].filter(Boolean).join(' / '),name+(run?', running '+run:''),'not counted in the job limit'].join('\n');
+    return `<div class="aj-slot" style="background:${c};border-color:transparent" title="${ajAttr(tip).replace(/\n/g,'&#10;')}">${esc(name)}${run?' &middot; '+run:''}</div>`};
+  let h='';
+  for(const m of macs){const js=jobs.filter(j=>j.mac===m.id),c=AJ_MAC[m.id]||'var(--muted)';
+    for(let i=0;i<Math.max(m.places,js.length);i++)h+=cell(m.name,c,js[i])}
+  jobs.filter(j=>!macs.some(m=>m.id===j.mac)).forEach(j=>{h+=cell('Other Mac','var(--muted-dim)',j)});
+  return h?`<div class="aj-slots own">${h}</div>`:'';
+}
 function renderActiveJobs(a){
   const el=document.getElementById('x-ajobs-body'),src=document.getElementById('x-ajobs-src');if(!el||!a)return;
   const by=a.by_os||{},lim=a.limit,act=a.active,q=a.queued;
@@ -8365,16 +8392,14 @@ function renderActiveJobs(a){
     for(let i=0;i<((by[k]||{}).active||0);i++)cells.push([c,ajJobTip(js[i],n),ajAttr(ajJobLabel(js[i]))])}
   const free=`${lim-Math.min(act,lim)} of ${lim} job slots free`;
   let slots='';for(let i=0;i<lim;i++)slots+=i<cells.length?`<div class="aj-slot" style="background:${cells[i][0]};border-color:transparent" title="${cells[i][1]}">${cells[i][2]}</div>`:`<div class="aj-slot" title="${free}"></div>`;
-  // Jobs on the backup Macs, set apart: they don't take a slot.
   const mb=a.macbook_jobs||[];
-  mb.forEach((j,i)=>{slots+=`<div class="aj-slot" style="background:var(--cat-orange);border-color:transparent;flex-grow:2${i?'':';margin-left:10px'}" title="${ajAttr([[j.workflow,j.name].filter(Boolean).join(' / '),'Backup Mac'+(j.started_at?', running '+mciDur((Date.now()-new Date(j.started_at))/1000):''),'not counted in the job limit'].join('\n')).replace(/\n/g,'&#10;')}">Backup Mac</div>`});
   const numC=act>=lim?'var(--crit)':act>=lim*0.8?'var(--warn)':'var(--ink)';
   const wait=a.oldest_queued_at?mciDur((Date.now()-new Date(a.oldest_queued_at))/1000):null;
   let h=`<div class="aj-top"><span class="aj-num" style="color:${numC}">${act}<span class="of"> / ${lim} active</span></span>`+
     (q?`<span class="aj-q">queue depth ${q}</span>${wait?`<span class="aj-dim">oldest waiting ${wait}</span>`:''}`:`<span class="aj-dim">queue empty</span>`)+`</div>`;
-  h+=`<div class="aj-slots">${slots}</div>`;
+  h+=`<div class="aj-slots">${slots}</div>`+ajOwnRow(a.own_macs||[],mb);
   h+=`<div class="aj-leg">`+AJ_OS.map(([k,n,c])=>{const o=by[k]||{active:0,queued:0};
-    return `<span><i style="background:${c}"></i>${n} <b>${o.active}</b>${k==='macos'?` / ${a.macos_limit}`:''} active${o.queued?` &middot; <span style="color:var(--warn)">${o.queued} queued</span>`:''}</span>`}).join('')+`<span title="The maintainer's own Macs; their jobs don't count against the ${lim}-job limit"><i style="background:var(--cat-orange)"></i>Backup Macs <b>${mb.length}</b> active</span></div>`;
+    return `<span><i style="background:${c}"></i>${n} <b>${o.active}</b>${k==='macos'?` / ${a.macos_limit}`:''} active${o.queued?` &middot; <span style="color:var(--warn)">${o.queued} queued</span>`:''}</span>`}).join('')+(a.own_macs||[]).map(o=>`<span title="Our own Mac; its jobs don't count against the ${lim}-job limit"><i style="background:${AJ_MAC[o.id]||'var(--muted)'}"></i>${esc(o.name)} <b>${mb.filter(j=>j.mac===o.id).length}</b> / ${o.places} active</span>`).join('')+`</div>`;
   // Below the queue chart: the live 24 h stats.
   let st='';
   if(a.samples)st+=`<div class="aj-stats"><span>At the ${lim}-job limit ${ajPct(a.at_limit_pct,'var(--crit)')} of the last 24 h</span>`+
@@ -8468,7 +8493,8 @@ function renderMacRunner(m){
   const el=document.getElementById('x-macr'),x=m&&m.mac_runner;if(!el||!x)return;
   const js=x.jobs||[],live=js.filter(macrLive),last=js.find(j=>!macrLive(j)),w=x.week||{};
   let h='<span class="nm">Backup Macs</span>';
-  if(live.length)h+=live.map(j=>`<span style="color:var(--cat-orange)">${MACR_ST[j.result][0]} <b>${macrSince(j.started_at)}</b>${j.step?` &middot; ${esc(j.step)}`:''}</span>`).join('');
+  if(live.length>2)h+=`<span><b>${live.length}</b> jobs running</span>`;
+  else if(live.length)h+=live.map(j=>`<span style="color:var(--accent)">${MACR_ST[j.result][0]} <b>${macrSince(j.started_at)}</b>${j.step?` &middot; ${esc(j.step)}`:''}</span>`).join('');
   else h+=`<span title="${MACR_IDLE}">No job running</span>`;
   if(last){const s=MACR_ST[last.result];h+=`<span>Last job <b style="color:${s[1]}">${s[0]}</b> ${macrWhat(last,m.repo)} &middot; ${mciDur(last.dur)} &middot; ${mciAgo(last.completed_at)}</span>`}
   if(w.jobs!=null)h+=`<span>7 days <b>${w.jobs}</b> job${w.jobs===1?'':'s'}${w.jobs?`, <b>${w.passed}</b> passed${w.failed?`, <b style="color:var(--crit)">${w.failed}</b> failed`:''}${w.lost?`, <b>${w.lost}</b> without a result`:''}${w.avg_s!=null?`, <b>${mciDur(w.avg_s)}</b> average`:''}`:''}</span>`;
