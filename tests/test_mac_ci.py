@@ -2,7 +2,8 @@
 
 Run: python3 tests/test_mac_ci.py
 
-The invariants under test: only main and open PRs by people with write access
+The invariants under test: jobs over the five GitHub runs at a time go to the
+Macs, the longest waiting first; only main and open PRs by people with write access
 are built, exactly the commit that was checked is built, a Mac never gets more
 jobs than it has places, and each job's runner is removed afterwards.
 """
@@ -102,13 +103,14 @@ class Trust(Case):
 class Rounds(Case):
     def setUp(self):
         super().setUp()
-        self.started = []
+        self.started, self.hosted = [], []
 
         def run(cmd, **kw):
             why = self.ready[cmd[-2].split('@')[1]]
             return mock.Mock(returncode=0, stdout=why or 'ready\n')   # as over Tailscale's SSH server
         for p in (mock.patch.object(mc.subprocess, 'run', run),
                   mock.patch.object(mc, 'candidates', lambda done: [r for r in [pr_run()] if HEAD not in done]),
+                  mock.patch.object(mc, 'hosted_jobs', lambda: self.hosted),
                   mock.patch.object(mc, 'start', lambda name, job: self.started.append((name, *job)))):
             p.start()
             self.addCleanup(p.stop)
@@ -117,6 +119,47 @@ class Rounds(Case):
         mc.poll(None)
         mc.poll(None)
         self.assertEqual(self.started, [('one', HEAD, MERGE, '#7 by ann')])
+
+    def queue(self, *waiting, running=5):
+        """GitHub runs that many macOS jobs and has a check-macos waiting for each of these commits of main."""
+        self.hosted = [({'name': 'build-dmg', 'status': 'in_progress'}, pr_run(head_sha=str(i) * 40)) for i in range(running)]
+        self.hosted += [({'name': 'check-macos', 'status': 'queued'},
+                         pr_run(event='push', head_branch='main', head_sha=c * 40, created_at='t')) for c in waiting]
+        for c in waiting:
+            self.api[f'{P}/compare/main...{c * 40}?per_page=1'] = {'status': 'behind'}
+        mc.save({HEAD: 'done'})
+
+    def shas(self):
+        return [(s[0], s[1][0]) for s in self.started]
+
+    def test_the_sixth_job_goes_to_a_mac(self):
+        self.queue('d', running=4)
+        mc.poll(None)
+        self.assertEqual(self.started, [])
+        self.queue('d')
+        mc.poll(None)
+        mc.poll(None)
+        self.assertEqual(self.shas(), [('one', 'd')])
+
+    def test_longest_waiting_first_and_only_the_overflow(self):
+        self.queue('d', 'e', 'f', running=4)     # 7: two too many
+        mc.poll(None)
+        self.assertEqual([s[1] for s in self.shas()], ['d', 'e'])
+        mc.poll(None)                            # those two no longer count
+        self.assertEqual(len(self.started), 2)
+
+    def test_a_job_that_may_not_be_built_is_passed_over_but_counts(self):
+        self.queue('d', 'e')
+        self.api[f'{P}/compare/main...{"d" * 40}?per_page=1'] = {'status': 'diverged'}
+        mc.poll(None)
+        self.assertEqual(self.shas(), [('one', 'e')])
+        self.assertEqual(mc.load()['d' * 40], 'not on main')
+
+    def test_waits_while_no_mac_is_free(self):
+        self.queue('d')
+        self.ready = dict.fromkeys(self.ready, 'busy')
+        mc.poll(None)
+        self.assertEqual((self.started, 'd' * 40 in mc.load()), ([], False))
 
     def test_places(self):
         mc.active['x'] = 'one'
@@ -152,6 +195,25 @@ class Rounds(Case):
             ask.write_text(text)
             mc.by_hand()
         self.assertEqual((len(self.started), len(self.lines)), (1, 5))
+
+
+class Queue(Case):
+    def test_every_hosted_macos_job_counts_oldest_first(self):
+        job = lambda i, at, status, *labels: {'id': i, 'name': 'x', 'created_at': at, 'status': status, 'labels': list(labels)}
+        jobs = {1: [job(1, '3', 'in_progress', 'macos-15'), job(2, '1', 'queued', 'windows-latest')],
+                2: [job(3, '2', 'queued', 'macos-15-intel'), job(4, '1', 'completed', 'macos-15'), job(5, '1', 'queued', 'aether-mac-1')]}
+
+        def gh(path):
+            if '/jobs' in path:
+                return {'jobs': jobs[int(path.split('/')[-2])]}
+            return {'workflow_runs': [{'id': 1}] if 'in_progress' in path else [{'id': 1}, {'id': 2}]}   # run 1 changed in between
+        with mock.patch.object(mc, 'gh', gh):
+            self.assertEqual([j['id'] for j, _ in mc.hosted_jobs()], [3, 1])
+
+    def test_given_up_jobs_come_oldest_first(self):
+        runs = [pr_run(id=i, head_sha=c * 40) for i, c in ((3, 'f'), (2, 'e'), (1, 'd'))]
+        with mock.patch.object(mc, 'gh', lambda path: {'workflow_runs': runs}), mock.patch.object(mc, 'starved', lambda i: i != 2):
+            self.assertEqual([r['id'] for r in mc.candidates({})], [1, 3])
 
 
 class Job(Case):

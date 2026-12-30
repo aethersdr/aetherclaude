@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Runs AetherSDR's macOS backup job on the maintainer's Macs when GitHub had none.
+"""Runs AetherSDR's macOS backup job on the maintainer's Macs when GitHub is short of them.
 
-Polls CI for check-macos jobs that never got a runner. For a trusted commit it
-starts a throwaway VM on a Mac, gives it a runner that takes exactly one job
+GitHub runs five macOS jobs at a time. When it has six or more, running and
+waiting, the check-macos jobs that have waited longest go to the Macs, one for
+each job over five. So does a check-macos job that GitHub gave up on without
+ever running it. For a trusted commit it starts a throwaway VM on a Mac, gives it a runner that takes exactly one job
 under a random label, then dispatches macos-backup.yml. The Macs are asked in
 the configured order. If none is free (busy, asleep, away or on battery),
 nothing is dispatched, so nothing ever waits for one.
@@ -35,6 +37,7 @@ EXCLUDE = {'aetherclaude', 'aethersdr-agent', 'aethersdr-agent[bot]'}
 TRUSTED = {'admin', 'maintain', 'write'}
 POLL = 120
 LOOKBACK_H = 3
+HOSTED_JOBS = 5         # macOS jobs GitHub runs at a time
 JOB_LIMIT = 60 * 60
 CREDS = Path(os.environ.get('CREDENTIALS_DIRECTORY', '/nonexistent'))
 STATE = Path(os.environ.get('STATE_DIRECTORY', '/nonexistent'))
@@ -108,14 +111,18 @@ def trusted(login):
     return p['user']['type'] == 'User' and p['role_name'] in TRUSTED
 
 
-def resolve(run):
-    """(status_sha, build_sha, what) for a trusted, current commit, else a reason."""
+def resolve(run, older_main=False):
+    """(status_sha, build_sha, what) for a trusted, current commit, else a reason.
+    older_main: a commit that main has since moved on from will do."""
     sha = run['head_sha']
     if run['event'] == 'push':
         if run['head_branch'] != 'main':
             return 'not main'
         if gh(f'repos/{REPO}/git/ref/heads/main')['object']['sha'] != sha:
-            return 'main has moved on'
+            if not older_main:
+                return 'main has moved on'
+            if gh(f'repos/{REPO}/compare/main...{sha}?per_page=1')['status'] not in ('behind', 'identical'):
+                return 'not on main'
         return sha, sha, 'main'
     if run['event'] != 'pull_request' or not run['head_repository']:
         return 'not a PR or push'
@@ -140,10 +147,32 @@ def resolve(run):
     return sha, merge, f"#{pr['number']} by {author}"
 
 
+def hosted_jobs():
+    """[(job, run)] for each macOS job GitHub is running or has waiting, oldest first."""
+    since = (datetime.now(timezone.utc) - timedelta(days=1)).strftime('%Y-%m-%dT%H:%M:%SZ')
+    found = {}
+    for status in ('in_progress', 'queued'):
+        for run in gh(f'repos/{REPO}/actions/runs?status={status}&created=%3E%3D{since}&per_page=100')['workflow_runs']:
+            for job in gh(f"repos/{REPO}/actions/runs/{run['id']}/jobs?per_page=100")['jobs']:
+                if job['status'] != 'completed' and any(x.startswith('macos') for x in job['labels']):
+                    found[job['id']] = job, run
+    return sorted(found.values(), key=lambda x: x[0]['created_at'])
+
+
+def overflow(done):
+    """The check-macos runs to take over from GitHub's queue, oldest first. A
+    commit that already went to a Mac no longer counts: GitHub's job is spare."""
+    mine = lambda sha: sha in active or done.get(sha, '').startswith('started')
+    jobs = [(j, r) for j, r in hosted_jobs() if j['name'] != 'check-macos' or not mine(r['head_sha'])]
+    waiting = [r for j, r in jobs if j['name'] == 'check-macos' and j['status'] == 'queued' and r['head_sha'] not in done]
+    return waiting, len(jobs) - HOSTED_JOBS
+
+
 def candidates(done):
+    """Runs whose check-macos never got a Mac, oldest first."""
     since = (datetime.now(timezone.utc) - timedelta(hours=LOOKBACK_H)).strftime('%Y-%m-%dT%H:%M:%SZ')
     runs = gh(f'repos/{REPO}/actions/workflows/ci.yml/runs?created=%3E%3D{since}&per_page=100')['workflow_runs']
-    seen = set()
+    seen, found = set(), []
     for run in runs:                             # newest first
         sha = run['head_sha']
         if sha in seen or sha in done or sha in active:
@@ -153,7 +182,8 @@ def candidates(done):
         if key not in cache:                     # unchanged runs cost no API calls
             cache[key] = starved(run['id'])
         if cache[key]:
-            yield run
+            found.append(run)
+    return found[::-1]
 
 
 # ── The Macs ─────────────────────────────────────────────────────────────
@@ -289,8 +319,15 @@ def poll(said):
         return why
     by_hand()
     done = load()
-    for run in candidates(done):
-        job = resolve(run)
+    given_up = candidates(done)
+    waiting, over = overflow(done)
+    for run in given_up + waiting:
+        spare = run in waiting and run not in given_up   # still in GitHub's queue
+        if spare and over <= 0:
+            break
+        if run['head_sha'] in active:
+            continue
+        job = resolve(run, older_main=spare)
         if isinstance(job, str):
             log(f"skip {run['head_sha'][:9]}: {job}")
             if 'mergeable' not in job and 'out of date' not in job:
@@ -304,6 +341,9 @@ def poll(said):
             return why
         done[job[0]] = 'started ' + datetime.now().isoformat(timespec='seconds')
         save(done)
+        if spare:
+            log(f"{over + HOSTED_JOBS} macOS jobs at GitHub: {job[2]} has waited since {run['created_at']}")
+            over -= 1
         start(name, job)
     return None
 
