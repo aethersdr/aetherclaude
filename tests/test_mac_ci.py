@@ -2,8 +2,8 @@
 
 Run: python3 tests/test_mac_ci.py
 
-The invariants under test: jobs over the five GitHub runs at a time go to the
-Macs, the longest waiting first; only main and open PRs by people with write access
+The invariants under test: jobs that wait at GitHub go to the Macs, the longest
+waiting first; the Macs take turns in the configured order; only main and open PRs by people with write access
 are built, exactly the commit that was checked is built, a Mac never gets more
 jobs than it has places, and each job's runner is removed afterwards.
 """
@@ -46,7 +46,7 @@ class Case(unittest.TestCase):
             f'{P}/contents/.github/workflows/{mc.WORKFLOW}?ref=main': {'sha': 'w1'},
             f'{P}/contents/.github/workflows/{mc.WORKFLOW}?ref={mc.BRANCH}': {'sha': 'w1'}}
         self.calls, self.lines, self.ready = [], [], {'192.0.2.1': '', '192.0.2.2': ''}
-        for name, value in (('CREDS', self.dir), ('STATE', self.dir), ('gh', self.gh), ('active', {}), ('cache', {}), ('away', {}), ('given_back', {}),
+        for name, value in (('CREDS', self.dir), ('STATE', self.dir), ('gh', self.gh), ('active', {}), ('cache', {}), ('away', {}), ('given_back', {}), ('turn', [0]),
                             ('log', lambda *a: self.lines.append(' '.join(map(str, a))))):
             p = mock.patch.object(mc, name, value)
             p.start()
@@ -103,14 +103,14 @@ class Trust(Case):
 class Rounds(Case):
     def setUp(self):
         super().setUp()
-        self.started, self.hosted = [], []
+        self.started, self.queued = [], []
 
         def run(cmd, **kw):
             why = self.ready[cmd[-2].split('@')[1]]
             return mock.Mock(returncode=0, stdout=why or 'ready\n')   # as over Tailscale's SSH server
         for p in (mock.patch.object(mc.subprocess, 'run', run),
                   mock.patch.object(mc, 'candidates', lambda done: [r for r in [pr_run()] if HEAD not in done]),
-                  mock.patch.object(mc, 'hosted_jobs', lambda: self.hosted),
+                  mock.patch.object(mc, 'waiting', lambda done: [r for r in self.queued if r['head_sha'] not in done]),
                   mock.patch.object(mc, 'start', lambda name, job: self.started.append((name, *job)))):
             p.start()
             self.addCleanup(p.stop)
@@ -120,11 +120,9 @@ class Rounds(Case):
         mc.poll(None)
         self.assertEqual(self.started, [('one', HEAD, MERGE, '#7 by ann')])
 
-    def queue(self, *waiting, running=5):
-        """GitHub runs that many macOS jobs and has a check-macos waiting for each of these commits of main."""
-        self.hosted = [({'name': 'build-dmg', 'status': 'in_progress'}, pr_run(head_sha=str(i) * 40)) for i in range(running)]
-        self.hosted += [({'name': 'check-macos', 'status': 'queued'},
-                         pr_run(event='push', head_branch='main', head_sha=c * 40, created_at='t')) for c in waiting]
+    def queue(self, *waiting):
+        """GitHub has a check-macos waiting for each of these commits of main."""
+        self.queued = [pr_run(event='push', head_branch='main', head_sha=c * 40, created_at='t') for c in waiting]
         for c in waiting:
             self.api[f'{P}/compare/main...{c * 40}?per_page=1'] = {'status': 'behind'}
         mc.save({HEAD: 'done'})
@@ -132,23 +130,26 @@ class Rounds(Case):
     def shas(self):
         return [(s[0], s[1][0]) for s in self.started]
 
-    def test_the_sixth_job_goes_to_a_mac(self):
-        self.queue('d', running=4)
-        mc.poll(None)
-        self.assertEqual(self.started, [])
-        self.queue('d')
+    def test_every_waiting_job_goes_to_a_mac_once(self):
+        self.queue('d', 'e')
         mc.poll(None)
         mc.poll(None)
-        self.assertEqual(self.shas(), [('one', 'd')])
+        self.assertEqual(self.shas(), [('one', 'd'), ('two', 'e')])
 
-    def test_longest_waiting_first_and_only_the_overflow(self):
-        self.queue('d', 'e', 'f', running=4)     # 7: two too many
-        mc.poll(None)
-        self.assertEqual([s[1] for s in self.shas()], ['d', 'e'])
-        mc.poll(None)                            # those two no longer count
-        self.assertEqual(len(self.started), 2)
+    def test_the_macs_take_turns_in_the_configured_order(self):
+        conf = json.loads((self.dir / 'config').read_text())
+        order = ['two', 'one', 'two', 'two']
+        (self.dir / 'config').write_text(json.dumps({**conf, 'order': order}))
+        self.assertEqual([mc.free_mac()[0] for _ in range(6)], order + order[:2])
+        self.assertEqual(mc.free_mac('one')[0], 'one')      # by name: not a turn
+        self.ready['192.0.2.2'] = 'on battery'
+        self.assertEqual([mc.free_mac()[0] for _ in range(2)], ['one', 'one'])
+        self.ready['192.0.2.2'] = ''
+        self.assertEqual([mc.free_mac()[0] for _ in range(3)], ['two', 'two', 'two'])
+        self.ready = dict.fromkeys(self.ready, 'busy')
+        self.assertEqual(mc.free_mac(), (None, 'one: busy; two: busy'))
 
-    def test_a_job_that_may_not_be_built_is_passed_over_but_counts(self):
+    def test_a_job_that_may_not_be_built_is_passed_over(self):
         self.queue('d', 'e')
         self.api[f'{P}/compare/main...{"d" * 40}?per_page=1'] = {'status': 'diverged'}
         mc.poll(None)
@@ -198,17 +199,20 @@ class Rounds(Case):
 
 
 class Queue(Case):
-    def test_every_hosted_macos_job_counts_oldest_first(self):
-        job = lambda i, at, status, *labels: {'id': i, 'name': 'x', 'created_at': at, 'status': status, 'labels': list(labels)}
-        jobs = {1: [job(1, '3', 'in_progress', 'macos-15'), job(2, '1', 'queued', 'windows-latest')],
-                2: [job(3, '2', 'queued', 'macos-15-intel'), job(4, '1', 'completed', 'macos-15'), job(5, '1', 'queued', 'aether-mac-1')]}
+    def test_only_jobs_still_waiting_oldest_first(self):
+        run = lambda i, at, sha: {'id': i, 'created_at': at, 'head_sha': sha}
+        runs = {'in_progress': [run(1, '3', 'a'), run(2, '1', 'b'), run(3, '0', 'c'), run(6, '0', 'g')],
+                'queued': [run(1, '3', 'a'), run(4, '2', 'd'), run(5, '0', 'f')]}      # run 1 changed in between
+        jobs = {1: ('check-macos', 'queued'), 2: ('check-macos', 'queued'), 3: ('check-macos', 'in_progress'), 4: ('build', 'queued')}
 
         def gh(path):
             if '/jobs' in path:
-                return {'jobs': jobs[int(path.split('/')[-2])]}
-            return {'workflow_runs': [{'id': 1}] if 'in_progress' in path else [{'id': 1}, {'id': 2}]}   # run 1 changed in between
+                name, status = jobs[int(path.split('/')[-2])]           # f is done and g active: not even asked about
+                return {'jobs': [{'name': name, 'status': status}]}
+            return {'workflow_runs': runs['queued' if 'status=queued' in path else 'in_progress']}
+        mc.active['g'] = 'one'
         with mock.patch.object(mc, 'gh', gh):
-            self.assertEqual([j['id'] for j, _ in mc.hosted_jobs()], [3, 1])
+            self.assertEqual([r['id'] for r in mc.waiting({'f': 'started'})], [2, 1])
 
     def test_given_up_jobs_come_oldest_first(self):
         runs = [pr_run(id=i, head_sha=c * 40) for i, c in ((3, 'f'), (2, 'e'), (1, 'd'))]
@@ -299,7 +303,7 @@ class Permanent(Case):
             self.assertEqual(mc.free_mac(), ('farm', ''))
 
     def test_given_back_once(self):
-        with mock.patch.object(mc, 'candidates', lambda done: []), mock.patch.object(mc, 'overflow', lambda done: ([], 0)):
+        with mock.patch.object(mc, 'candidates', lambda done: []), mock.patch.object(mc, 'waiting', lambda done: []):
             for left in ({}, {HEAD: 'started'}):
                 mc.save({HEAD: 'started'})
                 mc.given_back.setdefault(HEAD, False)
