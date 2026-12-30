@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""Runs AetherSDR's macOS backup job on the maintainer's Macs when GitHub is short of them.
+"""Runs AetherSDR's macOS build on the maintainers' own Macs, before GitHub's.
 
-GitHub runs five macOS jobs at a time. When it has six or more, running and
-waiting, the check-macos jobs that have waited longest go to the Macs, one for
-each job over five. So does a check-macos job that GitHub gave up on without
-ever running it. For a trusted commit it starts a throwaway VM on a Mac, gives it a runner that takes exactly one job
-under a random label, then dispatches macos-backup.yml. The Macs are asked in
-the configured order. If none is free (busy, asleep, away or on battery),
+Each check-macos job that waits for a Mac at GitHub goes to one of these Macs
+at once, the longest waiting first. GitHub's own job keeps its place in the
+queue: it ends early if the PR has passed here by then, and builds if not. A
+job that GitHub gave up on without ever running it is taken too.
+
+For a trusted commit the controller starts a throwaway VM on a Mac, gives it a
+runner that takes exactly one job under a random label, then dispatches
+macos-backup.yml. The Macs take turns in the configured order. One that can't
+take a job (busy, asleep, away or on battery) is passed over, and if none can,
 nothing is dispatched, so nothing ever waits for one.
 
 A Mac with a "label" instead of an address has permanent runners under that
@@ -40,9 +43,8 @@ BRANCH = 'macos-backup'
 WORKFLOW = 'macos-backup.yml'
 EXCLUDE = {'aetherclaude', 'aethersdr-agent', 'aethersdr-agent[bot]'}
 TRUSTED = {'admin', 'maintain', 'write'}
-POLL = 120
+POLL = 60
 LOOKBACK_H = 3
-HOSTED_JOBS = 5         # macOS jobs GitHub runs at a time
 JOB_LIMIT = 60 * 60
 PICKUP = 5 * 60         # how long a permanent runner may take to accept a job
 AWAY = 30 * 60          # and how long its Mac is left alone if it didn't
@@ -53,6 +55,7 @@ lock = threading.Lock()
 active = {}     # commit that gets the status -> the Mac building it
 cache = {}
 away = {}       # Mac with permanent runners -> not to be asked before this time
+turn = [0]      # place in the order that is next
 given_back = {} # commit a Mac didn't build -> whether poll has put it back
 
 
@@ -61,7 +64,8 @@ def log(*a):
 
 
 def config():
-    """{"runner_group": 1, "macs": [{"name", "address" or "label", "slots"}, ...]}, best Mac first."""
+    """{"runner_group": 1, "macs": [{"name", "address" or "label", "slots"}, ...],
+    "order": [name, ...]}. The order is gone round; a Mac may be in it more than once."""
     return json.loads((CREDS / 'config').read_text())
 
 
@@ -156,25 +160,19 @@ def resolve(run, older_main=False):
     return sha, merge, f"#{pr['number']} by {author}"
 
 
-def hosted_jobs():
-    """[(job, run)] for each macOS job GitHub is running or has waiting, oldest first."""
+def waiting(done):
+    """Runs whose check-macos still waits for a Mac at GitHub, oldest first."""
     since = (datetime.now(timezone.utc) - timedelta(days=1)).strftime('%Y-%m-%dT%H:%M:%SZ')
-    found = {}
+    seen, found = set(), []
     for status in ('in_progress', 'queued'):
-        for run in gh(f'repos/{REPO}/actions/runs?status={status}&created=%3E%3D{since}&per_page=100')['workflow_runs']:
-            for job in gh(f"repos/{REPO}/actions/runs/{run['id']}/jobs?per_page=100")['jobs']:
-                if job['status'] != 'completed' and any(x.startswith('macos') for x in job['labels']):
-                    found[job['id']] = job, run
-    return sorted(found.values(), key=lambda x: x[0]['created_at'])
-
-
-def overflow(done):
-    """The check-macos runs to take over from GitHub's queue, oldest first. A
-    commit that already went to a Mac no longer counts: GitHub's job is spare."""
-    mine = lambda sha: sha in active or done.get(sha, '').startswith('started')
-    jobs = [(j, r) for j, r in hosted_jobs() if j['name'] != 'check-macos' or not mine(r['head_sha'])]
-    waiting = [r for j, r in jobs if j['name'] == 'check-macos' and j['status'] == 'queued' and r['head_sha'] not in done]
-    return waiting, len(jobs) - HOSTED_JOBS
+        for run in gh(f'repos/{REPO}/actions/workflows/ci.yml/runs?status={status}&created=%3E%3D{since}&per_page=100')['workflow_runs']:
+            if run['id'] in seen or run['head_sha'] in done or run['head_sha'] in active:
+                continue
+            seen.add(run['id'])
+            if any(j['name'] == 'check-macos' and j['status'] == 'queued'
+                   for j in gh(f"repos/{REPO}/actions/runs/{run['id']}/jobs?per_page=100")['jobs']):
+                found.append(run)
+    return sorted(found, key=lambda r: r['created_at'])
 
 
 def candidates(done):
@@ -220,14 +218,22 @@ def mac_ready(name, mac):
 
 
 def free_mac(wanted=None):
-    """(name of a Mac that can take a job, ''), or (None, why not)."""
-    known, reasons = macs(), []
-    for name in [wanted] if wanted else known:
+    """(name of a Mac that can take a job, ''), or (None, why not). Without a
+    wanted one, the next free Mac in the configured order, which goes round."""
+    known, reasons = macs(), {}
+    order = [wanted] if wanted else config().get('order') or list(known)
+    first = 0 if wanted else turn[0] % len(order)
+    for i in [*range(first, len(order)), *range(first)]:
+        name = order[i]
+        if name in reasons:
+            continue
         why = mac_ready(name, known[name]) if name in known else 'unknown Mac'
         if not why:
+            if not wanted:
+                turn[0] = i + 1
             return name, ''
-        reasons.append(f'{name}: {why}')
-    return None, '; '.join(reasons)
+        reasons[name] = why
+    return None, '; '.join(f'{name}: {why}' for name, why in reasons.items())
 
 
 def workflow_current():
@@ -377,14 +383,10 @@ def poll(said):
         done.pop(sha, None)
         save(done)
     given_up = candidates(done)
-    waiting, over = overflow(done)
-    for run in given_up + waiting:
-        spare = run in waiting and run not in given_up   # still in GitHub's queue
-        if spare and over <= 0:
-            break
+    for run in given_up + waiting(done):
         if run['head_sha'] in active:
             continue
-        job = resolve(run, older_main=spare)
+        job = resolve(run, older_main=run not in given_up)
         if isinstance(job, str):
             log(f"skip {run['head_sha'][:9]}: {job}")
             if 'mergeable' not in job and 'out of date' not in job:
@@ -398,9 +400,6 @@ def poll(said):
             return why
         done[job[0]] = 'started ' + datetime.now().isoformat(timespec='seconds')
         save(done)
-        if spare:
-            log(f"{over + HOSTED_JOBS} macOS jobs at GitHub: {job[2]} has waited since {run['created_at']}")
-            over -= 1
         start(name, job)
     return None
 
