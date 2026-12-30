@@ -46,7 +46,7 @@ class Case(unittest.TestCase):
             f'{P}/contents/.github/workflows/{mc.WORKFLOW}?ref=main': {'sha': 'w1'},
             f'{P}/contents/.github/workflows/{mc.WORKFLOW}?ref={mc.BRANCH}': {'sha': 'w1'}}
         self.calls, self.lines, self.ready = [], [], {'192.0.2.1': '', '192.0.2.2': ''}
-        for name, value in (('CREDS', self.dir), ('STATE', self.dir), ('gh', self.gh), ('active', {}), ('cache', {}), ('away', {}), ('given_back', {}), ('turn', [0]),
+        for name, value in (('CREDS', self.dir), ('STATE', self.dir), ('gh', self.gh), ('active', {}), ('cache', {}), ('away', {}), ('tries', {}), ('back', set()), ('turn', [0]),
                             ('log', lambda *a: self.lines.append(' '.join(map(str, a))))):
             p = mock.patch.object(mc, name, value)
             p.start()
@@ -221,10 +221,10 @@ class Queue(Case):
 
 
 class Job(Case):
-    def job(self, output):
+    def job(self, output, listed=()):
         runs = f'{P}/actions/workflows/{mc.WORKFLOW}/runs?per_page=20'
         self.api |= {f'orgs/{mc.ORG}/actions/runners/generate-jitconfig': {'runner': {'id': 44}, 'encoded_jit_config': 'JIT'},
-                     f'{P}/actions/workflows/{mc.WORKFLOW}/dispatches': None, runs: {'workflow_runs': []},
+                     f'{P}/actions/workflows/{mc.WORKFLOW}/dispatches': None, runs: {'workflow_runs': list(listed)},
                      f'orgs/{mc.ORG}/actions/runners/44': None}
         vm = mock.Mock(stdout=iter(output), returncode=0)
         vm.poll.return_value = 0
@@ -247,7 +247,55 @@ class Job(Case):
 
     def test_nothing_dispatched_without_a_vm(self):
         self.assertEqual(self.job(['ISOLATION CHECK FAILED\n'])[0], [])
-        self.assertIn('FAILED #7: VM did not start', self.lines)
+        self.assertIn('FAILED #7 on one: VM did not start', self.lines)
+        self.assertEqual(mc.back, {HEAD})
+        with mock.patch.object(mc.subprocess, 'run', lambda *a, **k: mock.Mock(stdout='ready')):
+            self.assertEqual(mc.free_mac(), ('two', ''))   # the next try goes elsewhere
+
+    def test_a_lost_connection_is_not_a_finished_build(self):
+        self.job(['RUNNER-STARTED\n'])
+        self.assertEqual((mc.back, mc.away), (set(), {}))
+        run = {'id': 8, 'status': 'in_progress', 'display_title': 'macOS backup aether-mac-L'}
+        self.api |= {f'{P}/actions/runs/8/jobs': {'jobs': [{'name': 'check-macos-backup', 'status': 'in_progress'}]},
+                     f'{P}/actions/runs/8/cancel': None}
+        with mock.patch.object(mc.secrets, 'token_hex', lambda n: 'L'), mock.patch.object(mc.time, 'sleep'):
+            self.job(['RUNNER-STARTED\n'], [run])
+        self.assertIn(('POST', f'{P}/actions/runs/8/cancel', None), self.calls)
+        self.assertEqual(mc.back, {HEAD})
+
+    def test_sent_out_again_until_the_tries_are_used_up(self):
+        with mock.patch.object(mc, 'candidates', lambda done: []), mock.patch.object(mc, 'waiting', lambda done: []):
+            for n in range(1, mc.TRIES + 1):
+                mc.save({HEAD: 'started', MAIN: 'started'})
+                mc.give_back(HEAD, 'one', '#7', 0)
+                mc.poll(None)
+                self.assertEqual(set(mc.load()), {MAIN} if n < mc.TRIES else {HEAD, MAIN})
+        self.assertIn('giving up', self.lines[-1])
+
+
+class Api(unittest.TestCase):
+    """gh, with GitHub out of reach."""
+    def call(self, answers, *args):
+        answers, waits = iter(answers), []
+
+        def once(*a):
+            x = next(answers)
+            if isinstance(x, Exception):
+                raise x
+            return x
+        with mock.patch.object(mc, 'gh_once', once), mock.patch.object(mc.time, 'sleep', waits.append):
+            try:
+                return mc.gh(*args), waits
+            except RuntimeError as e:
+                return type(e), waits
+
+    def test_tried_again_unless_it_starts_something(self):
+        down = mc.Unreachable('timed out')
+        self.assertEqual(self.call([down, down, 1], 'x'), (1, [2, 5]))
+        self.assertEqual(self.call([down] * 9, 'x', 'DELETE'), (mc.Unreachable, list(mc.GH_WAITS)))
+        self.assertEqual(self.call([down, 1], 'runs/9/cancel', 'POST'), (1, [2]))
+        self.assertEqual(self.call([down, 1], 'x/dispatches', 'POST'), (mc.Unreachable, []))
+        self.assertEqual(self.call([RuntimeError('HTTP 404')], 'x'), (RuntimeError, []))
 
 
 class Permanent(Case):
@@ -287,7 +335,7 @@ class Permanent(Case):
         verdict = [{'name': 'Record that the build reached a verdict', 'conclusion': 'success'}]
         for end in ({'conclusion': 'success'}, {'conclusion': 'failure', 'steps': verdict}):
             self.assertFalse(self.job({}, {'status': 'queued'}, RuntimeError('HTTP 502'), {'status': 'in_progress'}, {'status': 'completed', **end}))
-        self.assertEqual((mc.away, mc.given_back), ({}, {}))
+        self.assertEqual((mc.away, mc.back), ({}, set()))
         self.assertEqual(self.calls[0], ('POST', self.send, {'ref': mc.BRANCH, 'return_run_details': True, 'inputs': {
             'status_sha': HEAD, 'build_sha': MERGE, 'runner_label': 'aether-mac-farm'}}))
 
@@ -296,20 +344,12 @@ class Permanent(Case):
 
     def test_no_runner_or_no_verdict_gives_the_job_back(self):
         for state in ({'status': 'queued'}, {}, {'status': 'completed', 'conclusion': 'failure'}):
-            mc.given_back.clear()
+            mc.back.clear()
             self.assertTrue(self.job(state))
-            self.assertEqual(mc.given_back, {HEAD: False})
+            self.assertEqual(mc.back, {HEAD})
             self.assertEqual(mc.free_mac(), (None, 'farm: away'))
-            self.now += mc.AWAY
+            self.now += mc.PAUSE if state.get('conclusion') else mc.AWAY
             self.assertEqual(mc.free_mac(), ('farm', ''))
-
-    def test_given_back_once(self):
-        with mock.patch.object(mc, 'candidates', lambda done: []), mock.patch.object(mc, 'waiting', lambda done: []):
-            for left in ({}, {HEAD: 'started'}):
-                mc.save({HEAD: 'started'})
-                mc.given_back.setdefault(HEAD, False)
-                mc.poll(None)
-                self.assertEqual(mc.load(), left)
 
     def test_places_and_how_it_starts(self):
         mc.active.update(x='farm', y='farm')
