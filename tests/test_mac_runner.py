@@ -63,6 +63,16 @@ class MacRunner(unittest.TestCase):
         self.assertEqual(td._active_jobs_os(['macos-15']), 'macos')
         self.assertEqual(td._active_jobs_os(['ubuntu-latest']), 'linux')
 
+    def test_which_mac_has_the_job(self):
+        td._active_jobs_jobs.clear()
+        for jid, runner, label in ((21, 'macbook-0123456789ab', LABEL), (22, 'macfarm-3', 'aether-mac-farm'),
+                                   (23, 'mini-0123456789ab', LABEL), (24, LABEL, LABEL), (25, None, LABEL)):
+            td.active_jobs_webhook({'action': 'in_progress', 'workflow_job': {
+                'id': jid, 'run_id': jid, 'name': 'x', 'labels': [label], 'runner_name': runner}}, now=NOW)
+        s = td.active_jobs_summary(NOW)
+        self.assertEqual([j['mac'] for j in s['macbook_jobs']], ['macbook', 'macfarm', 'mini', None, None])
+        self.assertEqual((s['active'], sum(m['places'] for m in s['own_macs'])), (0, 7))
+
     def test_results(self):
         r = lambda **k: td._mac_runner_job([job(**k)], {'id': 1})
         self.assertEqual(r()['result'], 'success')
