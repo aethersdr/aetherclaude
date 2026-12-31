@@ -273,6 +273,75 @@ class Job(Case):
         self.assertIn('giving up', self.lines[-1])
 
 
+class Waits(Case):
+    """GitHub's own job, once a Mac here has passed the commit."""
+    def setUp(self):
+        super().setUp()
+        self.run_ = pr_run(status='in_progress', conclusion=None)
+        self.jobs = {n: {'id': i, 'name': n, 'status': 'completed', 'labels': ['ubuntu-latest']}
+                     for i, n in enumerate(('macos-runner', 'build', 'check-windows', 'check-macos'))}
+        self.jobs['check-macos'] |= {'status': 'queued', 'labels': ['macos-15']}
+        self.status = {'context': 'macOS backup', 'state': 'success', 'creator': {'login': 'github-actions[bot]'},
+                       'target_url': 'https://github.com/x/actions/runs/90'}
+        self.backup = {'path': f'.github/workflows/{mc.WORKFLOW}', 'event': 'workflow_dispatch', 'head_branch': mc.BRANCH, 'conclusion': 'success'}
+        real = self.gh
+
+        def gh(path, method='GET', body=None):
+            if '/ci.yml/runs?' in path:
+                self.assertIn('event=pull_request', path)       # main is never asked about
+                return {'workflow_runs': [self.run_] if f"status={self.run_['status']}&" in path else []}
+            if path.startswith(f'{P}/actions/runs/5/jobs'):
+                return {'jobs': list(self.jobs.values())}
+            return real(path, method, body)
+        self.api |= {f'{P}/commits/{HEAD}/statuses?per_page=100': [self.status], f'{P}/actions/runs/90': self.backup,
+                     f'{P}/actions/runs/5': self.run_, f'{P}/actions/runs/5/cancel': None, f'{P}/actions/jobs/0/rerun': None}
+        for name, value in (('gh', gh), ('ended', {})):
+            p = mock.patch.object(mc, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def posts(self):
+        return [c[1].removeprefix(f'{P}/actions/') for c in self.calls if c[0] == 'POST']
+
+    def test_ended_once(self):
+        mc.end_waits()
+        mc.end_waits()
+        self.assertEqual(self.posts(), ['runs/5/cancel'])
+
+    def test_not_ended_unless_all_of_it_holds(self):
+        for thing, change in ((self.jobs['build'], {'status': 'in_progress'}), (self.jobs['check-windows'], {'status': 'queued'}),
+                              (self.jobs['check-macos'], {'status': 'in_progress'}), (self.jobs['check-macos'], {'labels': ['ubuntu-latest']}),
+                              (self.status, {'state': 'failure'}), (self.status, {'creator': {'login': 'ann'}}), (self.status, {'context': 'x'}),
+                              (self.status, {'target_url': None}), (self.backup, {'conclusion': 'failure'}), (self.backup, {'head_branch': 'fix'}),
+                              (self.backup, {'path': 'x'}), (self.backup, {'event': 'push'}),
+                              (self.pr['head'], {'sha': MAIN}), (self.run_, {'run_attempt': mc.ENDS + 1}), (self.jobs, {'macos-runner': {'name': 'x', 'status': 'completed'}})):
+            with mock.patch.dict(thing, change), self.subTest(change):
+                mc.end_waits()
+                self.assertEqual((self.posts(), mc.ended), ([], {}))
+
+    def test_a_mac_that_comes_at_the_last_moment_is_left_alone(self):
+        with mock.patch.object(mc, 'only_mac_waits', side_effect=[True, False]):
+            mc.end_waits()
+        self.assertEqual(self.posts(), [])
+
+    def test_started_again_if_nobody_else_does(self):
+        mc.ended[5] = [1, False]
+        mc.follow_up()                                  # still being cancelled
+        self.run_ |= {'status': 'completed', 'conclusion': 'cancelled'}
+        mc.follow_up()                                  # the retry workflow's turn
+        self.assertEqual((self.posts(), mc.ended), ([], {5: [1, True]}))
+        mc.follow_up()
+        self.assertEqual((self.posts(), mc.ended), (['jobs/0/rerun'], {}))
+
+    def test_nothing_to_start_again(self):
+        self.run_ |= {'status': 'completed', 'conclusion': 'cancelled'}
+        for thing, change in ((self.run_, {'run_attempt': 2}), (self.run_, {'conclusion': 'success'}), (self.pr['head'], {'sha': MAIN})):
+            mc.ended[5] = [1, True]
+            with mock.patch.dict(thing, change), self.subTest(change):
+                mc.follow_up()
+                self.assertEqual((self.posts(), mc.ended), ([], {}))
+
+
 class Api(unittest.TestCase):
     """gh, with GitHub out of reach."""
     def call(self, answers, *args):

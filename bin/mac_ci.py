@@ -19,6 +19,12 @@ job, that Mac is left alone for a while.
 A job that ends without a verdict, because a connection failed or a VM didn't
 start, goes to the next free Mac a minute later, TRIES times in all.
 
+Once a PR's commit has passed here and check-macos is all its CI run still waits
+for, that run is cancelled. AetherSDR's macos-runner-retry.yml then re-runs its
+macos-runner job, which lets check-macos succeed without a Mac. If that doesn't
+happen, the controller re-runs the job itself. main keeps waiting: its runs save
+the caches.
+
 Runs as ac-mac-ci.service. Its token cannot write to the repository, so the
 macos-backup branch is moved by hand when main's copy of the workflow changes;
 until then no job starts.
@@ -52,6 +58,7 @@ PICKUP = 5 * 60         # how long a permanent runner may take to accept a job
 AWAY = 30 * 60          # and how long its Mac is left alone if it didn't
 PAUSE = 2 * 60          # the same for a Mac on which a job failed for another reason
 TRIES = 5               # how often a commit is sent out until a Mac gives a verdict
+ENDS = 3                # up to this attempt of a CI run, its wait for a Mac is ended early
 GH_WAITS = (2, 5, 15, 30)   # seconds between tries of a GitHub call
 CREDS = Path(os.environ.get('CREDENTIALS_DIRECTORY', '/nonexistent'))
 STATE = Path(os.environ.get('STATE_DIRECTORY', '/nonexistent'))
@@ -63,6 +70,7 @@ away = {}       # Mac -> not to be asked before this time
 turn = [0]      # place in the order that is next
 tries = {}      # commit -> how often it ended without a verdict
 back = set()    # commits to be sent out again
+ended = {}      # CI run whose wait was ended -> [its attempt, seen completed]
 
 
 def log(*a):
@@ -403,6 +411,68 @@ def cleanup(label, runner_id):
     return over
 
 
+# ── GitHub's own job, once a Mac here has passed the commit ───────────────
+
+def passed_here(sha):
+    """Whether macos-backup.yml passed this commit; the same test as in ci.yml."""
+    said = [s for s in gh(f'repos/{REPO}/commits/{sha}/statuses?per_page=100') if s['context'] == 'macOS backup'][:1]
+    if not said or said[0]['state'] != 'success' or said[0]['creator']['login'] != 'github-actions[bot]':
+        return False
+    run_id = (said[0]['target_url'] or '').rsplit('/', 1)[-1]
+    if not run_id.isdecimal():
+        return False
+    run = gh(f'repos/{REPO}/actions/runs/{run_id}')
+    return (run['path'], run['event'], run['head_branch'], run['conclusion']) == (
+        f'.github/workflows/{WORKFLOW}', 'workflow_dispatch', BRANCH, 'success')
+
+
+def is_head(sha):
+    """Whether an open PR still ends in this commit. Running an older one's CI again
+    would cancel the CI of the newer."""
+    return any(p['head']['sha'] == sha for p in gh(f'repos/{REPO}/pulls?state=open&base=main&per_page=100'))
+
+
+def only_mac_waits(run_id):
+    """Whether a hosted Mac is all this CI run still waits for. Cancelling it any
+    earlier would take the other checks along."""
+    jobs = {j['name']: j for j in gh(f'repos/{REPO}/actions/runs/{run_id}/jobs?per_page=100')['jobs']}
+    mac = jobs.pop('check-macos', None)
+    jobs.pop('macos-gate', None)
+    return bool(mac and mac['status'] == 'queued' and any(x.startswith('macos') for x in mac['labels'])
+                and 'macos-runner' in jobs and all(j['status'] == 'completed' for j in jobs.values()))
+
+
+def end_waits():
+    """Cancel the PR runs that wait for a Mac although one here has passed the commit."""
+    since = (datetime.now(timezone.utc) - timedelta(days=1)).strftime('%Y-%m-%dT%H:%M:%SZ')
+    for status in ('in_progress', 'queued'):
+        for run in gh(f'repos/{REPO}/actions/workflows/ci.yml/runs?status={status}&event=pull_request&created=%3E%3D{since}&per_page=100')['workflow_runs']:
+            sha = run['head_sha']
+            if run['id'] in ended or run['run_attempt'] > ENDS or not only_mac_waits(run['id']):
+                continue
+            # Looked at again last: a Mac may have come free meanwhile.
+            if passed_here(sha) and is_head(sha) and only_mac_waits(run['id']):
+                ended[run['id']] = [run['run_attempt'], False]
+                gh(f"repos/{REPO}/actions/runs/{run['id']}/cancel", 'POST')
+                log(f'{sha[:9]} passed here: ended the wait of CI run', run['id'])
+
+
+def follow_up():
+    """See that check-macos ran again after its wait was ended."""
+    for run_id, (attempt, seen) in list(ended.items()):
+        run = gh(f'repos/{REPO}/actions/runs/{run_id}')
+        if run['run_attempt'] != attempt or run['conclusion'] == 'success':
+            del ended[run_id]
+        elif run['status'] == 'completed' and not seen:
+            ended[run_id][1] = True              # macos-runner-retry.yml's turn
+        elif run['status'] == 'completed':
+            del ended[run_id]
+            job = next(j for j in gh(f'repos/{REPO}/actions/runs/{run_id}/jobs?per_page=100')['jobs'] if j['name'] == 'macos-runner')
+            if is_head(run['head_sha']):
+                gh(f"repos/{REPO}/actions/jobs/{job['id']}/rerun", 'POST')
+                log('started check-macos again in CI run', run_id)
+
+
 # ── The loop ─────────────────────────────────────────────────────────────
 
 def start(name, job):
@@ -475,9 +545,14 @@ def main():
             said = poll(said)
         except Exception as e:
             log('poll:', e)
+        try:
+            follow_up()
+            end_waits()
+        except Exception as e:
+            log('ending waits:', e)
         time.sleep(POLL)
         # A deploy replaces this file. Take the new one between jobs; systemd starts it.
-        if not active and me.stat().st_mtime_ns != version:
+        if not active and not ended and me.stat().st_mtime_ns != version:
             put_back()
             return log('new version: restarting')
 
