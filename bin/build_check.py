@@ -236,10 +236,17 @@ def ref_source(ref):
     return f"+refs/pull/{ref.rsplit('-', 1)[1]}/head"
 
 
+def is_documentation(path):
+    """No app build or test reads these files. The manual's fonts don't count:
+    an app test loads one."""
+    return path.endswith('.md') or path.startswith('docs/') or (
+        path.startswith('tools/docs/') and not path.startswith('tools/docs/pdf/fonts/'))
+
+
 def documentation_only(repo, commit):
     base = git('merge-base', 'origin/main', commit, cwd=repo).stdout.strip()
     changed = git('diff', '--name-only', '--no-renames', '-z', base, commit, cwd=repo).stdout.split('\0')[:-1]
-    return bool(changed) and all(f.endswith('.md') or f.startswith('docs/') for f in changed)
+    return bool(changed) and all(is_documentation(f) for f in changed)
 
 
 # ── Pull requests ────────────────────────────────────────────────────────
