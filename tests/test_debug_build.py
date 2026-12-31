@@ -228,6 +228,20 @@ class Requests(unittest.TestCase):
         self.reply = None
         self.assertEqual(check.build('pr-5', self.repo, change)['state'], 'error')
 
+    def test_only_documentation_skips_the_build(self):
+        for path, expected in {'docs/user/logo.svg': True, 'src/notes.md': True, 'tools/docs/build_pdf.py': True,
+                               'tools/docs/pdf/manual.typ': True, 'tools/docs/pdf/fonts/a.ttf': False,
+                               'tools/docs.py': False, 'tools/other.py': False, 'src/a.cpp': False}.items():
+            with self.subTest(path):
+                self.assertEqual(check.is_documentation(path), expected)
+        self.git('checkout', '-q', '-b', 'manual', self.base)
+        for path in ('docs/a.md', 'tools/docs/build_pdf.py'):
+            (self.repo / path).parent.mkdir(parents=True, exist_ok=True)
+            manual = self.commit(path, 'x')
+        self.assertTrue(check.documentation_only(self.repo, manual))
+        (self.repo / 'src').mkdir(exist_ok=True)
+        self.assertFalse(check.documentation_only(self.repo, self.commit('src/new.cpp', 'x')))
+
     def test_history_is_fetched_until_the_change_meets_main(self):
         change = self.branch('b.txt', 'b\n')
         self.git('update-ref', 'refs/pull/5/head', change)
