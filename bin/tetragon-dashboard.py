@@ -423,6 +423,15 @@ _agent_walk_sub_lock = threading.Lock()
 _agent_walk_known_traces = set()  # trace_ids we've seen at least once
 _agent_walk_known_lock = threading.Lock()
 
+def _walk_run_over(source, binary, args):
+    """Whether an event is the end of its run. A run can have several Claude
+    sessions, so the end of one of those is not."""
+    return source == 'skill-dispatch' and binary == 'skill:agent-run' and args == 'complete'
+
+def _walk_event_key(ts, source, binary, args):
+    """Tells a stored event and its live copy from other events."""
+    return ts or '', source or '', binary or '', args or ''
+
 def _agent_walk_publish(entry):
     """Push a freshly-appended event to any matching SSE subscribers.
     Called from inside append_event(); MUST be non-blocking — the
@@ -2069,9 +2078,9 @@ def db_trace_backfill_once(conn):
     # (burst-adopted webhooks arrive after the orch already
     # started). Right edge is MAX(timestamp) + 5s for trailing
     # audit_sink lag. A row is claimed only where one trace's
-    # window covers it (_exclusive_segments), and never a
-    # claude-transcript row: those are attributed by session ID,
-    # so one without a trace is not from a run.
+    # window covers it (_exclusive_segments), and never a row of
+    # Claude's or DefenseClaw's: those are attributed by session
+    # ID, so one without a trace is not from a run.
     traces = conn.execute(
         "SELECT e.trace_id, MIN(e.timestamp), MAX(e.timestamp), "
         "       (SELECT MIN(w.timestamp) FROM events w "
@@ -2113,7 +2122,8 @@ def db_trace_backfill_once(conn):
         for start, end in segments:
             conn.execute(
                 "UPDATE events SET trace_id = ? "
-                "WHERE trace_id IS NULL AND source != 'claude-transcript' "
+                "WHERE trace_id IS NULL "
+                "  AND source NOT IN ('claude-transcript', 'claude-code', 'defenseclaw') "
                 "  AND timestamp >= ? AND timestamp <= ?",
                 (trace_id, start, end)
             )
@@ -2131,7 +2141,7 @@ def db_trace_backfill_correlator():
          into the full trace_id from any row whose trace_id LIKE prefix%.
       2. Time-window claim: for each known trace_id, UPDATE the NULL-trace
          rows between (min_ts - pad) and (max_ts + pad) for that trace that
-         no other trace's window covers, claude-transcript rows excepted.
+         no other trace's window covers, Claude's and DefenseClaw's rows excepted.
 
     Runs once per minute. Idempotent — re-claiming an already-correctly-
     tagged row is a no-op."""
@@ -2216,7 +2226,7 @@ def track_active_trace():
     fallback in append_event for events lacking explicit trace_id):
     pick the most-recently-modified file. Under heavy parallel load
     this fallback gets noisier, but the explicit per-source stamping
-    (DC via active-trace, claude-transcript via session ID,
+    (DC and claude-transcript via session ID,
     MCP via process env) carries most of the load.
 
     Runs every 2s.
@@ -6240,7 +6250,7 @@ def scan_tokens():
                                             C[0] += inp; C[1] += out
                                             C[2] += cr;  C[3] += cc; C[4] += 1
                                             C[5] += request_cost
-                            if has_tool:
+                            if has_tool and d.get('timestamp'):   # else a copy (api-request-blob)
                                 for c in msg.get('content', []):
                                     if c.get('type') == 'tool_use':
                                         t_total += 1
@@ -6579,6 +6589,16 @@ def _session_id_of(filepath):
         return None
     return name if _SESSION_ID_RE.fullmatch(name) else None
 
+def _trace_of_session(sid):
+    """The trace of the run that started Claude session sid, or None."""
+    if not sid or not _SESSION_ID_RE.fullmatch(sid):
+        return None
+    try:
+        with open(os.path.join(SESSION_TRACE_DIR, sid)) as f:
+            return f.read().strip() or None
+    except OSError:
+        return None
+
 def _session_trace_unmapped(filepath):
     """True for a transcript named by a session ID that run-agent.sh never
     recorded: a run outside the orchestrator (eval, batch or stale triage,
@@ -6594,16 +6614,10 @@ def _session_trace_lookup(filepath):
     cached = _session_trace.get(filepath)
     if cached is not None:
         return cached
-    sid = _session_id_of(filepath)
-    if sid:
-        try:
-            with open(os.path.join(SESSION_TRACE_DIR, sid)) as f:
-                tid = f.read().strip() or None
-        except OSError:
-            tid = None
-        if tid:
-            _session_trace[filepath] = (tid, None)
-            return tid, None
+    tid = _trace_of_session(_session_id_of(filepath))
+    if tid:
+        _session_trace[filepath] = (tid, None)
+        return tid, None
     # Subagent transcripts live under <project>/<session>/subagents/ (directly,
     # or nested as subagents/workflows/<wf>/agent-*.jsonl); attribute them to
     # the parent session's project directory.
@@ -6788,6 +6802,8 @@ def tail_sessions():
                         try:
                             d = json.loads(line)
                             ts = d.get('timestamp', '')
+                            if not ts:
+                                continue    # a copy of earlier messages (api-request-blob)
                             for content in d.get('message', {}).get('content', []):
                                 if content.get('type') != 'tool_use':
                                     continue
@@ -6838,6 +6854,41 @@ def tail_sessions():
 
 DEFENSECLAW_AUDIT_LOG = f'{AC_HOME}/.defenseclaw/gateway.jsonl'
 
+def _defenseclaw_v8_args(rec):
+    """The args column for a v8 record (DefenseClaw 0.8.5+). Body values are
+    mostly redacted; the ones used here are not. Keeps the tokens
+    _classify_agent_walk_stage keys on."""
+    name = rec.get('event_name') or 'unknown'
+    action = (rec.get('action') or '').replace('-', ' ').replace('_', ' ').strip()
+    text = f"{action} — {name}" if action else name
+    body = rec.get('body') if isinstance(rec.get('body'), dict) else {}
+
+    def val(key):
+        v = body.get(key)
+        return v if isinstance(v, str) and v and not v.startswith('<redacted') else ''
+
+    if name == 'hook_decision':
+        parts = [val('defenseclaw.hook.event'), val('defenseclaw.guardrail.effective_action')]
+    elif name == 'scan.completed':
+        parts = [val('defenseclaw.scan.target_ref').split(':')[-1], val('defenseclaw.scan.verdict')]
+    elif name == 'finding.observed':
+        parts = [val('defenseclaw.finding.target_ref').split(':')[-1], val('defenseclaw.security.severity'),
+                 val('defenseclaw.finding.rule_id')]
+    else:
+        parts = [f'{k}={val(k)}' for k in ('decision', 'verdict', 'outcome') if val(k)][:1]
+    text = ' '.join([text, *filter(None, parts)])
+    if name.startswith(('guardrail.', 'hook.decision', 'policy.verdict')):
+        text += ' verdict'
+    return text
+
+
+def _defenseclaw_trace(rec):
+    """The trace of the Claude session a record names, or None. Runs overlap,
+    so a record is never given to a run by time."""
+    corr = rec.get('correlation')
+    return _trace_of_session(corr.get('session_id')) if isinstance(corr, dict) else None
+
+
 def tail_defenseclaw_audit(logfile):
     """Tail the DefenseClaw v7 OTel-schema gateway audit log and surface
     each entry as a DEFENSE event in the stream. Schema reference:
@@ -6850,29 +6901,25 @@ def tail_defenseclaw_audit(logfile):
     on 2026-05-17 lost its entire Stage 6 swimlane this way: rotation
     fired at 08:13:37 UTC, the trace ran at 10:09 UTC, no DEFENSE events
     surfaced. Now we re-stat the path on each EOF cycle and reopen if
-    the inode changed."""
-    def _open_and_seek_end(path):
-        fh = open(path, 'r')
-        fh.seek(0, 2)
-        return fh, os.fstat(fh.fileno()).st_ino
-
+    the inode changed: first the rest of the old file, then the new one from
+    its start."""
     f, current_inode = _open_follow(logfile)
+    rotated = False
     try:
         while True:
             line = f.readline()
             if not line:
                 # Check for rotation: if the path now resolves to a
                 # different inode than our open handle, the daemon
-                # rotated under us. Reopen at end-of-file on the new
-                # file (don't replay old content — that would
-                # mis-attribute historical events to whatever trace is
-                # currently active).
+                # rotated under us. Nothing is written to the old file any
+                # more, so one more pass reads what came since the last one.
                 try:
-                    path_inode = os.stat(logfile).st_ino
-                    if path_inode != current_inode:
-                        try: f.close()
-                        except: pass
-                        f, current_inode = _open_and_seek_end(logfile)
+                    if os.stat(logfile).st_ino != current_inode:
+                        if rotated:
+                            f.close()
+                            f = open(logfile)
+                            current_inode = os.fstat(f.fileno()).st_ino
+                        rotated = not rotated
                         continue
                 except FileNotFoundError:
                     # File temporarily gone during rotation — wait and retry.
@@ -6896,23 +6943,10 @@ def tail_defenseclaw_audit(logfile):
             args_text = ''
             policy = ''
             if 'event_name' in rec:
-                # v8 envelope (DefenseClaw 0.8.5+). Body values are mostly
-                # redacted; action / event_name / bucket are not. Keep the
-                # tokens the stage classifier keys on: 'sidecar stop'-style
-                # actions, 'tool', and 'verdict' for decision events.
+                # v8 envelope (DefenseClaw 0.8.5+).
                 ts = coerce_ms_iso(rec.get('observed_at') or rec.get('timestamp') or '')
                 sev = (rec.get('severity') or rec.get('log_level') or 'INFO').upper()
-                name = rec.get('event_name') or 'unknown'
-                action = (rec.get('action') or '').replace('-', ' ').replace('_', ' ').strip()
-                args_text = f"{action} — {name}" if action else name
-                body = rec.get('body') or {}
-                for key in ('decision', 'verdict', 'outcome'):
-                    val = body.get(key) if isinstance(body, dict) else None
-                    if isinstance(val, str) and val and not val.startswith('<redacted'):
-                        args_text += f" {key}={val}"
-                        break
-                if name.startswith(('guardrail.', 'hook.decision', 'policy.verdict')):
-                    args_text += ' verdict'
+                args_text = _defenseclaw_v8_args(rec)
                 policy = rec.get('bucket') or ''
             elif etype == 'lifecycle':
                 lc = rec.get('lifecycle', {}) or {}
@@ -6941,11 +6975,7 @@ def tail_defenseclaw_audit(logfile):
             # subsequent agent runs). It is NOT the orchestrator's
             # AETHER_TRACE_ID. We previously extracted it here and
             # mistagged DC events into a single mega-trace spanning the
-            # daemon's lifetime. Leave trace_id off — append_event's
-            # active-trace fallback (mirrored from
-            # /Users/aetherclaude/state/active-trace-id by
-            # track_active_trace) gives the correct per-agent-run
-            # tagging.
+            # daemon's lifetime. The session ID gives the run.
             entry = {
                 'time': ts,
                 'type': 'DEFENSE',
@@ -6955,6 +6985,8 @@ def tail_defenseclaw_audit(logfile):
                 'policy': policy,
                 'is_agent': True,
                 'source': 'defenseclaw',
+                'trace_id': _defenseclaw_trace(rec),
+                '_no_trace_fallback': True,
             }
             with lock:
                 append_event(entry)
@@ -7250,16 +7282,9 @@ def tail_claude_transcripts():
     file_trace_id = {}
 
     def _list_paths():
-        """Every .jsonl under the projects tree."""
-        paths = []
-        for project in os.listdir(CLAUDE_PROJECTS_DIR):
-            pdir = os.path.join(CLAUDE_PROJECTS_DIR, project)
-            if not os.path.isdir(pdir):
-                continue
-            for fname in os.listdir(pdir):
-                if fname.endswith('.jsonl'):
-                    paths.append(os.path.join(pdir, fname))
-        return paths
+        """Every .jsonl under the projects tree, subagents' included."""
+        import glob
+        return glob.glob(os.path.join(CLAUDE_PROJECTS_DIR, '**', '*.jsonl'), recursive=True)
 
     try:
         at_startup = _transcript_sizes(_list_paths())
@@ -12528,8 +12553,8 @@ function maybeOfferLive(){
   const last=_events[_events.length-1];
   const lastMs=new Date(last.time).getTime();
   const ageSec=(Date.now()-lastMs)/1000;
-  const hasCleanup=_events.some(e=>e.stage===10);
-  if(ageSec<30&&!hasCleanup){
+  const runOver=_events.some(e=>e.binary==='skill:agent-run'&&e.args==='complete');
+  if(ageSec<30&&!runOver){
     document.getElementById('live-nudge').classList.add('on');
   }else{
     document.getElementById('live-nudge').classList.remove('on');
@@ -12741,6 +12766,15 @@ def _classify_agent_walk_stage(typ, src, args, binary):
     # catch-all further down.
     if src == 'claude-transcript' and typ in ('PROMPT', 'RESPONSE'):
         return 8
+    # DefenseClaw v8 records, by event name. Its inventory records and
+    # bare 'event' markers belong to no step.
+    if src == 'defenseclaw' and any(t in args for t in (
+            '— hook_decision', '— scan.completed', '— finding.observed',
+            '— model.request', '— model.response')):
+        return 6
+    if src == 'defenseclaw' and any(t in args for t in (
+            '— turn_start', '— turn_end', '— subagent_start', '— subagent_stop')):
+        return 5
     # 5. Claude Code — session lifecycle (DC sessionstart) and
     # every action Claude takes after a prompt is in flight:
     # tool calls (Bash, Read, Edit, Write, Grep, Glob, WebFetch,
@@ -14681,7 +14715,7 @@ a{{color:#0a6aba}}
             # Frames:
             #   data: {"kind":"event","entry":{...}}\n\n      — new event for this trace
             #   data: {"kind":"related","trace_id":"...",...}\n\n — another trace started
-            #   data: {"kind":"complete"}\n\n                  — stage-10 cleanup seen
+            #   event: complete\n\n                           — the run is over
             #   event: backlog-done\ndata: {"cursor":"..."}\n\n — initial backlog flushed
             #   : ping\n\n                                     — 15s liveness heartbeat
             #
@@ -14753,13 +14787,14 @@ a{{color:#0a6aba}}
                     (trace_id,)).fetchone()
                 conn.close()
                 trace_last_ts = (trace_last_row[0] if trace_last_row else None) or ''
+                in_backlog = {_walk_event_key(r[0], r[7], r[3], r[4]) for r in rows}
                 saw_cleanup = False
                 for r in rows:
                     ts, typ, uid, binary, args, policy, is_agent, source, tid = r
                     stage = _classify_agent_walk_stage(typ, source, args, binary)
                     if stage == 0:
                         continue
-                    if stage == 10:
+                    if _walk_run_over(source, binary, args):
                         saw_cleanup = True
                     entry = {
                         'time': ts, 'type': typ, 'uid': uid, 'binary': binary,
@@ -14797,20 +14832,21 @@ a{{color:#0a6aba}}
                             continue
                         except (BrokenPipeError, ConnectionResetError, OSError):
                             return
-                    # Dedupe against backlog by timestamp — anything
-                    # at-or-before max_ts was already sent.
+                    # An event can be both in the backlog and in the queue.
+                    # Not compared by time: producers lag differently, so a
+                    # later arrival may carry an earlier timestamp.
                     entry = msg.get('entry') or {}
-                    ets = entry.get('time') or ''
-                    if msg.get('kind') == 'event' and ets and ets <= max_ts:
+                    if msg.get('kind') == 'event' and _walk_event_key(
+                            entry.get('time'), entry.get('source'),
+                            entry.get('binary'), entry.get('args')) in in_backlog:
                         continue
                     if not _write_frame(msg):
                         return
-                    if ets:
-                        max_ts = ets
                     last_heartbeat = time.time()
-                    # If the event we just sent was stage-10, signal
-                    # completion so the client can stop the EventSource.
-                    if msg.get('kind') == 'event' and (entry.get('stage') == 10):
+                    # If that was the end of the run, signal completion so
+                    # the client can stop the EventSource.
+                    if msg.get('kind') == 'event' and _walk_run_over(
+                            entry.get('source'), entry.get('binary'), entry.get('args')):
                         _write_frame({}, event_name='complete')
             finally:
                 with _agent_walk_sub_lock:
@@ -14875,7 +14911,7 @@ a{{color:#0a6aba}}
                 # this back as `since` next poll.
                 cursor = events[-1]['time'] if events else since
                 # Activity check: trace is still in-flight if its latest
-                # event is < 60s old AND no stage-10 cleanup event yet.
+                # event is < 60s old AND the run hasn't said it is complete.
                 # Use the WHOLE trace's last event, not just this batch —
                 # quick query against the index.
                 trace_last_row = conn.execute(
@@ -14884,7 +14920,7 @@ a{{color:#0a6aba}}
                 trace_last_ts = (trace_last_row[0] if trace_last_row else None) or ''
                 has_cleanup = False
                 for e in all_events:
-                    if e['stage'] == 10:
+                    if _walk_run_over(e['source'], e['binary'], e['args']):
                         has_cleanup = True
                         break
                 active = True
