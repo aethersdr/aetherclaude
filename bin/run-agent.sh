@@ -689,6 +689,29 @@ log_galileo_run() {
         --jsonl "${active_jsonl:-}" --log "$LOGDIR/$base" >/dev/null 2>&1 &
 }
 
+# DefenseClaw inspects the results of each step together and ends the session
+# when they are larger than this. Images count with their encoded size.
+STEP_LIMIT_NOTE="The results of one step (all the tool calls you make together) may hold 1 MB at most; a larger step ends your session at once and your work is lost. Images are large: open one image per step, with no other tool call beside it, and only the images you need."
+
+# Did DefenseClaw end this session because a step was too large? Argument: the transcript.
+step_too_large() {
+    jq -en '
+        [inputs | objects | select(.type == "assistant" or .type == "attachment")]
+        | .[(map(.type == "assistant") | rindex(true) // -1) + 1:]
+        | any(.attachment | .type == "hook_stopped_continuation" and (.message | tostring | contains("payload too large")))' \
+        "$1" >/dev/null 2>&1
+}
+
+# Did the session change a file, commit or write to GitHub? Then a second one
+# could do it twice. An unreadable transcript counts as yes.
+session_changed_something() {
+    ! jq -en '
+        [inputs | objects | select(.type == "assistant") | .message.content? | arrays | .[] | objects | select(.type == "tool_use")]
+        | any(.name | test("^(Edit|Write|NotebookEdit)$|^mcp__aetherclaude-github__(create|comment|add|remove|close)_"))
+          or any(.name == "Bash" and (.input.command? | tostring | test("git .*(commit|add|checkout)")))
+        | not' "$1" >/dev/null 2>&1
+}
+
 run_claude() {
     local prompt="$1" logfile="$2"
     # Optional 3rd arg overrides the allowedTools list. Defaults to the
@@ -700,6 +723,7 @@ run_claude() {
     # UserPromptSubmit hook scans the prompt for secrets, and the rules'
     # own examples (`mongodb://user:pass@host`) trip it.
     local system_append="${GITHUB_NOTE:-}${4:+${GITHUB_NOTE:+$'\n\n'}$4}"
+    system_append+="${STEP_LIMIT_NOTE:+${system_append:+$'\n\n'}$STEP_LIMIT_NOTE}"
     # Writing tools that the caller's list leaves out are denied by name.
     local denied="" _t
     [[ ",$allowed_tools," == *,Edit,* ]] || denied+=",Edit,NotebookEdit"
@@ -715,6 +739,8 @@ run_claude() {
     # had already committed (it can go quiet after its last commit, e.g.
     # while writing the closing summary).
     CLAUDE_WATCHDOG_KILLED=0
+    # Set when DefenseClaw ended the session over the size of a step.
+    CLAUDE_STEP_TOO_LARGE=0
 
     # Mint a deterministic session ID and pass it to `claude --session-id`
     # so the resulting JSONL lands at a path WE know in advance:
@@ -927,6 +953,28 @@ run_claude() {
         # commit_count check or the "no commits" warning.
         kill "$watchdog_pid" 2>/dev/null || true
         wait "$watchdog_pid" 2>/dev/null || true
+
+        # Claude exits 0 when a hook ends its session. Start over once, with a
+        # session of its own, unless the first one already changed something.
+        if [ "$exit_code" -eq 0 ] && step_too_large "$session_dir/$claude_session_id.jsonl"; then
+            if [ "$CLAUDE_STEP_TOO_LARGE" -eq 0 ] && ! session_changed_something "$session_dir/$claude_session_id.jsonl"; then
+                CLAUDE_STEP_TOO_LARGE=1
+                log "DefenseClaw ended Claude's session: one step was larger than 1 MB. Starting over once"
+                echo "--- DefenseClaw ended this session: one step was larger than 1 MB. Starting over ---" >> "$logfile"
+                log_galileo_run "fail" "$logfile" "$session_dir"
+                prompt+=$'\n\nAn earlier session on this task was ended because one step was larger than 1 MB. Open one image per step.'
+                claude_session_id=$(uuidgen | tr 'A-Z' 'a-z')
+                export LAST_CLAUDE_SESSION_ID="$claude_session_id"
+                [ ! -d "$session_trace_dir" ] || printf '%s\n' "${AETHER_TRACE_ID:-}" > "$session_trace_dir/$claude_session_id" 2>/dev/null || true
+                continue
+            fi
+            CLAUDE_STEP_TOO_LARGE=1
+            SPECIAL_FAILURE="DefenseClaw stopped Claude: it opened more than 1 MB in one step, usually several images at once."
+            log "ERROR: $SPECIAL_FAILURE"
+            log_galileo_run "fail" "$logfile" "$session_dir"
+            return 1
+        fi
+        CLAUDE_STEP_TOO_LARGE=0
 
         # Success → done.
         if [ "$exit_code" -eq 0 ]; then
@@ -1644,6 +1692,10 @@ list_pr_files for the remainder before commenting on anything below this point]"
     cd "$WORKSPACE"
     run_claude "$prompt" "$review_log" || {
         log "ERROR: PR review failed for #${pr_number}"
+        # Another try on this commit would end the same way (skill_review_prs).
+        if [ "${CLAUDE_STEP_TOO_LARGE:-0}" = 1 ] && [ -z "${SPECIAL_REVIEW:-}" ] && [ -n "${head_sha:-}" ]; then
+            record_action "$pr_number" "review" "step_too_large" "failure" "$head_sha"
+        fi
         [ -n "$cg_map" ] && rm -f "$cg_map"
         [ "$have_pr_worktree" = 1 ] && git -C "$WORKSPACE" worktree remove "$pr_worktree" --force 2>/dev/null || true
         rm -rf "$pr_tmp"
@@ -1806,6 +1858,17 @@ skill_special_review() {
         '{id: $id, message: $m}' > "$file.failed.json" || true
 }
 
+# An automatic review of this commit failed for a reason that stays.
+review_gave_up() {  # review_gave_up PR SHA
+    [ "$(ACTIONS_DB="$ACTIONS_DB" python3 - "$1" "$2" 2>/dev/null <<'PYEOF'
+import os, sqlite3, sys
+conn = sqlite3.connect(os.environ['ACTIONS_DB'], timeout=30)
+print(conn.execute("SELECT count(*) FROM issue_actions WHERE issue_number=? AND action='review' AND state='step_too_large' AND detail=?",
+                   (int(sys.argv[1]), sys.argv[2])).fetchone()[0])
+PYEOF
+)" -gt 0 ] 2>/dev/null
+}
+
 # =====================================================================
 # SKILL: PR Review (Claude Code — convention check)
 # =====================================================================
@@ -1867,6 +1930,10 @@ skill_review_prs() {
             continue
         fi
         [ "$has_review" -gt 0 ] && continue
+        if review_gave_up "$pr_number" "$head_sha"; then
+            log "PR #${pr_number}: the review of this commit was ended by DefenseClaw (a step over 1 MB), not trying again"
+            continue
+        fi
 
         # Skip if CI hasn't completed — review after CI so CI explainer can run on failures.
         # macOS checks don't count: GitHub's macOS machines can take hours to
