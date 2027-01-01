@@ -390,7 +390,8 @@ skills on separate triggers:
 
 The orchestrator detects issues involving CI/CD, workflows, or build
 infrastructure — by label (`github_actions`, `ci`, `build`, etc.) or by
-body content (`.github/workflows`, `Dockerfile`, etc.). It posts a polite
+title (`ci:`, `CI`, `GitHub Actions`, etc.), matching whole words. Mentions in
+the issue's text don't count. It posts a polite
 decline comment and records the issue in the state file to avoid
 re-processing:
 
