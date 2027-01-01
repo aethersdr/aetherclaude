@@ -6,8 +6,8 @@
                                         exit 0 passed, 1 failed, 2 no result
 
 With "first", a waiting build gets the next free lane: a person waits for it.
-"nits" does that too, and runs only the tests near what HEAD changed: the PR
-below it has a build of its own.
+"nits" does that too, and builds and runs only the tests near what HEAD changed:
+the PR below it has a build of its own.
 
 ac-check@.service does the build (see bin/debug-build.sh). Everything it
 returns was produced while running the change under test, so it is read as
@@ -199,7 +199,7 @@ def baseline_for(repo, commit):
 
 def build(name, repo, commit, first=False, near=None):
     """Build commit merged with the main that the baseline was built from. With
-    near, a list of changed files, run only the tests near them."""
+    near, a list of changed files, build and run only the tests near them."""
     STATE.mkdir(exist_ok=True)
     with open(STATE / f'{name}.lock', 'w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
