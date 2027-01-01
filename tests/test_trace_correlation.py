@@ -6,7 +6,7 @@ Exits non-zero on any failure with a one-line summary per case.
 The invariants under test: an active-trace-id file only counts while its
 run's lockfile names a live PID; the correlator's time-window pass claims an
 untraced row only when exactly one run's window covers it, and never a
-claude-transcript row; scanner result tables keep RESULT_RETENTION_DAYS.
+row of Claude's or DefenseClaw's; scanner result tables keep RESULT_RETENTION_DAYS.
 """
 import importlib.util
 import os
@@ -82,11 +82,13 @@ def main():
         (300, 'skill-dispatch', 'SKILL', 'run-a-0001-trace', 'a ends'),
         (450, 'webhook', 'WEBHOOK', 'run-b-0002-trace', 'b starts'),
         (100, 'skill-dispatch', 'SKILL', 'run-b-0002-trace', 'b ends'),
-        (500, 'defenseclaw', 'DEFENSE', None, 'only a'),
-        (350, 'defenseclaw', 'DEFENSE', None, 'a and b'),
-        (200, 'defenseclaw', 'DEFENSE', None, 'only b'),
+        (500, 'tinyproxy', 'PROXY', None, 'only a'),
+        (350, 'tinyproxy', 'PROXY', None, 'a and b'),
+        (200, 'tinyproxy', 'PROXY', None, 'only b'),
+        (510, 'defenseclaw', 'DEFENSE', None, 'unmapped DefenseClaw'),
+        (511, 'claude-code', 'TOOL', None, 'unmapped tool'),
         (520, 'claude-transcript', 'RESPONSE', None, 'unmapped session'),
-        (3000, 'defenseclaw', 'DEFENSE', None, 'no run'),
+        (3000, 'tinyproxy', 'PROXY', None, 'no run'),
         (451, 'passkey', 'PASSKEY', 'run-b-0002-trace', 'b approved'),
         (452, 'mcp', 'MCP', 'run-b-0002-trace', 'before b'),
     ]
@@ -99,7 +101,8 @@ def main():
     check('a row inside one run is claimed by it', got['only a'] == 'run-a-0001-trace' and got['only b'] == 'run-b-0002-trace',
           str(got))
     check('a row inside two runs stays untraced', got['a and b'] is None, str(got['a and b']))
-    check('an unmapped transcript row stays untraced', got['unmapped session'] is None)
+    check("an unmapped session's rows stay untraced", not any(
+        got[k] for k in ('unmapped session', 'unmapped DefenseClaw', 'unmapped tool')), str(got))
     check('a row outside every run stays untraced', got['no run'] is None)
     check('the passkey approval just before a run stays on it', got['b approved'] == 'run-b-0002-trace', str(got['b approved']))
     check('an older row does not', got['before b'] != 'run-b-0002-trace', str(got['before b']))
