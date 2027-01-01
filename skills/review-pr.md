@@ -169,7 +169,9 @@ expectations, explicit non-goals), then map each requirement to the diff:
 which hunk addresses it? Flag requirements the diff does not touch, and diff
 changes no requirement explains — those feed the scope audit in §3.
 
-Check the tests: is there a test that would fail without this fix? Classify the
+Ask for a new test only together with a blocker that breaks something for the
+user: a crash, lost settings, wrong audio, display or control, an unintended
+transmission. Classify the
 layer before asking for one — `AGENTS.md` "Test-layer boundary" is authoritative:
 
 - Wire encoding, parsing, model tables, scheduling, DSP, capabilities, safety
@@ -190,10 +192,8 @@ divergence. If a fake peer is the only apparent approach, do not ask for it —
 describe the honest coverage boundary instead and route positive convergence to
 bridge/`radiocert` evidence.
 
-Missing coverage is a blocker only when the reported behavior has a
-deterministic, policy-compliant seam, or canon explicitly makes that coverage
-merge-gating. Otherwise disclose a material coverage limit under "What I tried
-to break"; do not turn missing coverage alone into a nit. Never count additions
+Missing coverage alone is never a blocker or a nit. Disclose a material coverage
+limit under "What I tried to break". Never count additions
 to a retired target, or to an unregistered target lacking the
 `# not registered: <reason>` marker, as coverage.
 
@@ -325,8 +325,8 @@ Read the diff against each; cite the specific rule when flagging:
   geometry base64; frameless propagation.
 - **docs/a11y.md** — accessible names on interactive widgets, throttled
   `updateAccessibility`, no interactive QLabels.
-- **CONTRIBUTING.md** — tests for behavior changes, cross-platform unless
-  solving a platform-specific problem.
+- **CONTRIBUTING.md** — cross-platform unless solving a platform-specific
+  problem. For tests, §2 decides what you ask for.
 - **GOVERNANCE.md** — should this have had an RFC or issue first? Is it within
   a scope a maintainer already ruled on?
 

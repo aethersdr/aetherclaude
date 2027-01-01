@@ -27,6 +27,7 @@ ProtectSystem=strict
 TemporaryFileSystem=/srv
 BindReadOnlyPaths=/srv/aetherclaude/repo/bin
 BindReadOnlyPaths=/srv/aetherclaude/checks/base:/srv/base
+BindReadOnlyPaths=-/srv/aetherclaude/state/builds/first:/srv/first
 BindPaths=/var/lib/ac-scratch/%i:/srv/build /var/lib/ac-cache/%i:/srv/cache
 BindPaths=/var/lib/ac-check/%i:/srv/out /srv/aetherclaude/checks/lock:/srv/lock
 NoNewPrivileges=yes

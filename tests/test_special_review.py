@@ -443,6 +443,17 @@ printf '```nit-fixes\\n%s\\n```\\n' "$SAID" > "$2"; }
             self.assertEqual(self.run_it('exit 9', **change), (None, None), change)
 
 
+class NewTests(unittest.TestCase):
+    def test_nits_never_ask_for_or_add_a_test(self):
+        skill = lambda name: ' '.join((ROOT / 'skills' / f'{name}.md').read_text().split())
+        self.assertIn('Leave out missing tests', skill('special-review'))
+        self.assertNotIn('untested branch', skill('special-review'))
+        self.assertIn('Never add one here', skill('fix-nits'))
+        self.assertIn('Missing coverage alone is never a blocker or a nit', skill('review-pr'))
+        for name in ('review-pr', 'implement-fix'):
+            self.assertIn('breaks something for the user', skill(name))
+
+
 class Run(unittest.TestCase):
     SCRIPT = (ROOT / 'bin/run-agent.sh').read_text()
 

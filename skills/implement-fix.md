@@ -63,7 +63,9 @@ Your task for this pass (IMPLEMENT):
    `/srv/aetherclaude/reference/FlexLib/` — read-only upstream source,
    authoritative for command/status/VITA-49 behavior. (This is also
    Principle I of the constitution.)
-5. Implement the fix with focused, minimal changes.
+5. Implement the fix with focused, minimal changes. Add a new test only if the
+   issue is a defect that breaks something for the user: a crash, lost settings,
+   wrong audio, display or control, an unintended transmission.
 6. **Audit test-target link surface.** If your edits did **any** of the
    following — even as a small "cleanup" step — you must verify every test
    target that links the modified `.cpp` files still links cleanly:

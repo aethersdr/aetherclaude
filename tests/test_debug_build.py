@@ -1,4 +1,5 @@
 """Debug builds: the report made in the sandbox, and how the agent side reads it."""
+import fcntl
 import importlib.util
 import json
 import os
@@ -9,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -181,6 +183,21 @@ class Requests(unittest.TestCase):
         self.assertEqual((r['state'], r['merged'], self.sent), ('passed', True, ['check-pr-5']))
         self.assertEqual(self.built, [['a.txt', 'b.txt', 'c.txt']])
         self.assertEqual(list((self.dir / 'checks/in').iterdir()), [])
+
+    def test_a_nit_fix_names_its_files_to_the_build(self):
+        self.branch('b.txt', 'b\n')
+        self.commit('ü x.txt', 'c\n')
+        seen, send = [], self.send
+
+        def look(request):
+            path = self.dir / 'state/first/issue-5.near'
+            seen.append(json.loads(path.read_text()) if path.exists() else None)
+            return send(request)
+        with mock.patch.object(check, 'send', look), mock.patch('builtins.print'):
+            self.assertEqual(check.main(['fix', '5', str(self.repo), 'nits']), 0)
+            self.assertEqual(check.main(['fix', '5', str(self.repo)]), 0)
+        self.assertEqual(seen, [['ü x.txt'], None])
+        self.assertFalse((self.dir / 'state/first/issue-5.near').exists())
 
     def test_main_is_built_first_when_the_change_is_based_on_a_newer_one(self):
         newer = self.commit('m.txt', 'm\n')
@@ -423,6 +440,122 @@ class Wiring(unittest.TestCase):
             self.assertTrue(select.select([waiting.stdout], [], [], 20)[0])
             for p in (*running[1:], waiting):
                 p.communicate('done\n')
+
+    def test_a_build_someone_waits_for_goes_first(self):
+        script = (ROOT / 'bin/debug-build.sh').read_text()
+        self.assertIn('checks/lock/first 0666', (ROOT / 'config/host/aetherclaude.tmpfiles').read_text())
+        self.assertIn('BindReadOnlyPaths=-/srv/aetherclaude/state/builds/first:/srv/first\n',
+                      (ROOT / 'config/systemd/ac-check@.service').read_text())
+        take = script[script.index('take_lane() {'):script.index('\n}\n', script.index('take_lane() {')) + 3]
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(check, 'STATE', Path(d)):
+            Path(d, 'lock').mkdir()
+            Path(d, 'lock/first').touch()
+            take = take.replace('/srv/lock', f'{d}/lock').replace('/srv/first', f'{d}/first')
+            started = []
+
+            def start(name):
+                p = subprocess.Popen(['bash', '-c', f'NAME={name}; LANES=1\n{take}take_lane; echo {name}; read x'],
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+                started.append(p)
+                self.addCleanup(p.stdout.close)
+                self.addCleanup(p.kill)
+                return p
+            ready = lambda p, seconds: bool(select.select([p.stdout], [], [], seconds)[0])
+            running = start('pr-1')
+            self.assertTrue(ready(running, 20))
+            others = [start(f'pr-{n}') for n in (2, 3, 4)]
+            urgent = start('issue-5')
+            time.sleep(1)
+            check.go_first('issue-5')       # also when it is waiting already
+            time.sleep(3)
+            running.communicate('done\n')
+            self.assertTrue(ready(urgent, 20))
+            self.assertFalse(any(ready(p, 0) for p in others))
+            urgent.communicate('done\n')    # its mark is still there, and holds nobody up
+            self.assertTrue(select.select([p.stdout for p in others], [], [], 20)[0])
+            # A mark nobody renews stops counting.
+            old = time.time() - 300
+            check.go_first('pr-9')
+            os.utime(Path(d, 'first/pr-9'), (old, old))
+            stale = start('pr-9')
+            time.sleep(3)
+            with open(Path(d, 'lock/first')) as f:
+                free = False
+                for _ in range(40):
+                    try:
+                        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        free = True
+                        break
+                    except BlockingIOError:
+                        time.sleep(0.1)
+            self.assertTrue(free)
+            self.assertFalse(ready(stale, 0))
+
+    def test_only_a_special_review_asks_to_go_first(self):
+        text = (ROOT / 'bin/run-agent.sh').read_text()
+        self.assertEqual(re.findall(r'(?m)(?:pr_build_report|build_check\.py" fix) "\$number".* (first|nits)\b', text), ['nits', 'first'])
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(check, 'STATE', Path(d)), \
+                mock.patch.object(check, 'unit_state', lambda unit: 'inactive'):
+            check.wait_for('u', 5)
+            self.assertFalse(Path(d, 'first').exists())
+            check.wait_for('u', 5, 'issue-5')
+            self.assertEqual([p.name for p in Path(d, 'first').iterdir()], ['issue-5'])
+            check.save(7, {'sha': 'a', 'result': dict(PASS)})
+            check.wait_pr(7, 'a')
+            self.assertFalse(Path(d, 'first/pr-7').exists())
+            check.wait_pr(7, 'a', True)
+            self.assertTrue(Path(d, 'first/pr-7').exists())
+
+    def test_a_nit_fix_runs_the_tests_near_it(self):
+        with tempfile.TemporaryDirectory() as d:
+            src = Path(d, 'src')
+            files = {'tests/bar_test.cpp': '#include "core/Bar.h"', 'tests/foobar_test.cpp': '#include "core/FooBar.h"',
+                     'tests/direct_test.cpp': '', 'tests/docs_check.py': 'open("docs/a.md")', 'src/core/Other.cpp': '#include "Bar.h"'}
+            for name, content in files.items():
+                (src / name).parent.mkdir(parents=True, exist_ok=True)
+                (src / name).write_text(content)
+            ninja = ''.join(f'build CMakeFiles/{t}.dir/{f}.o: CXX_COMPILER__{t}_Debug {src}/{f} || x\n' for t, f in (
+                ('bar_test', 'tests/bar_test.cpp'), ('foobar_test', 'tests/foobar_test.cpp'), ('direct_test', 'tests/direct_test.cpp'),
+                ('direct_test', 'src/core/Other.cpp')))
+            listed = {'tests': [*({'name': n, 'command': [f'{d}/out/{t}', *a]} for n, t, *a in (
+                ('bar_test', 'bar_test'), ('bar_again', 'bar_test', 'x'), ('foobar_test', 'foobar_test'), ('direct_test', 'direct_test'))),
+                {'name': 'docs', 'command': ['/usr/bin/python3', f'{src}/tests/docs_check.py']}, {'name': 'not_built'}]}
+            for changed, want in ((['src/core/Bar.cpp'], ['bar_test', 'bar_again']), (['src/core/Bar.h'], ['bar_test', 'bar_again']),
+                                  (['src/core/Other.cpp'], ['direct_test']), (['tests/foobar_test.cpp'], ['foobar_test']),
+                                  (['docs/a.md'], ['docs']), (['docs/b.md'], []), ([], [])):
+                self.assertEqual(report.near(changed, listed, ninja, src), want, changed)
+
+    def test_only_a_nit_fix_leaves_tests_out(self):
+        script = (ROOT / 'bin/debug-build.sh').read_text()
+        part = script[script.index('NEAR=()'):script.index('say "$NAME: tested"')]
+        with tempfile.TemporaryDirectory() as d:
+            part = part.replace('/srv/', f'{d}/')
+            Path(d, 'first').mkdir()
+            Path(d, 'build').mkdir()
+            Path(d, 'out').mkdir()
+
+            def ran(picked):
+                head = f'set -u; NAME=issue-5 JOBS=8; ctest() {{ :; }}; run_tests() {{ echo "ran $*" >&3; }}; report() {{ {picked}; }}\n'
+                done = subprocess.run(['bash', '-c', 'exec 3>&1\n' + head + part], capture_output=True, text=True)
+                return done.returncode, done.stdout.split(' --output')[0].strip()
+            self.assertEqual(ran('echo no'), (0, 'ran -j 8'))
+            Path(d, 'first/issue-5.near').write_text('[]')
+            self.assertEqual(ran("echo '^(a|b)$'"), (0, 'ran -R ^(a|b)$ -j 8'))
+            self.assertEqual(ran(':'), (0, ''))
+            self.assertEqual(ran('return 1')[0], 1)
+
+    def test_a_result_says_that_only_near_tests_ran(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(report, 'OUT', Path(d)), \
+                mock.patch.object(report, 'BASE', Path(d, 'base.json')):
+            Path(d, 'base.json').write_text(json.dumps({'source': 'a' * 40, 'failing': []}))
+            self.assertEqual(report.summarise('issue-5', 'tests')['state'], 'error')
+            Path(d, 'near.json').write_text('["a"]')        # it should have run
+            self.assertEqual(report.summarise('issue-5', 'tests')['state'], 'error')
+            Path(d, 'near.json').write_text('[]')
+            result = check.parse_result(report.summarise('issue-5', 'tests'))
+            self.assertEqual((result['state'], result['tests'], result['near']), ('passed', 0, True))
+            self.assertIn('0 tests near the change', check.describe({**result, 'merged': True, 'base': 'a' * 40}))
+            self.assertNotIn('near', check.describe(PASS))
 
     def test_slots_are_put_back(self):
         with tempfile.TemporaryDirectory() as d:

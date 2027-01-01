@@ -45,6 +45,6 @@ outside the two parts is dropped.
 above exactly once, and is empty when there are none. The evidence is published
 with the verdict. `nits` holds one line, with file:line, per finding in your body
 that doesn't block and that a small, safe edit to a file this PR already changes
-would settle: a wrong comment, a misleading name, a missing `const`, an untested
-branch in a test the PR touches. Leave out anything that changes what the PR
-does, needs a decision or is a matter of taste.
+would settle: a wrong comment, a misleading name, a missing `const`. Leave out missing
+tests and anything that changes what the PR does, needs a decision or is a
+matter of taste.

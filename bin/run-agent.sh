@@ -1804,7 +1804,7 @@ fix_nits_in() {  # fix_nits_in NUMBER VERDICT WORKTREE NITS
         || { echo "they did not pass the checks on changes."; return 1; }
     git -c user.name="$BOT_GIT_NAME" -c user.email="$BOT_GIT_EMAIL" commit -q --no-verify -m "Fix review nits" >/dev/null \
         || { echo "the fixes could not be built."; return 1; }
-    "$TOOL_PYTHON" "$AC_BIN/build_check.py" fix "$number" "$worktree" >> "$LOGDIR/${fix_log##*/}" 2>>"$LOGDIR/orchestrator.log" || rc=$?
+    "$TOOL_PYTHON" "$AC_BIN/build_check.py" fix "$number" "$worktree" nits >> "$LOGDIR/${fix_log##*/}" 2>>"$LOGDIR/orchestrator.log" || rc=$?
     case "$rc" in
         0) install -m 644 "$fix_log.verdict" "$verdict" ;;   # only now are the fixes part of it
         1) echo "the debug build or its tests failed with them."; return 1 ;;
@@ -1827,7 +1827,7 @@ special_review() {
         && REVIEW_EFFORT=$(jq -r '.effort' "$request") || return 1
     rm -f "$dir/${number}.verdict.json"
     log "--- Skill: Special review of PR #${number} at ${SPECIAL_SHA:0:10} (${REVIEW_MODEL}, ${REVIEW_EFFORT}) ---"
-    PR_BUILD_REPORT=$(otel_step "debug build" pr_build_report "$number" "$SPECIAL_SHA")
+    PR_BUILD_REPORT=$(otel_step "debug build" pr_build_report "$number" "$SPECIAL_SHA" first)
     token=$(get_app_token)
     pr=$(github_api GET "/repos/${REPO}/pulls/${number}" "$token")
     SPECIAL_ITEMS=$(echo "$token" | "$TOOL_PYTHON" "$AC_BIN/post_review.py" items "$number" "$dir/${number}.items.json" 2>>"$LOGDIR/orchestrator.log") \
@@ -1962,8 +1962,8 @@ skill_review_prs() {
 }
 
 # The debug build's report on a PR head, as Markdown for the reviewer.
-pr_build_report() {
-    "$TOOL_PYTHON" "$AC_BIN/build_check.py" wait "$1" "$2" 2>>"$LOGDIR/orchestrator.log" \
+pr_build_report() {  # pr_build_report PR SHA [first]
+    "$TOOL_PYTHON" "$AC_BIN/build_check.py" wait "$@" 2>>"$LOGDIR/orchestrator.log" \
         || echo "There is no debug build result for this PR."
 }
 

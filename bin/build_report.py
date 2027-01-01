@@ -1,6 +1,7 @@
 """Turn one debug build's logs into result.json. Runs inside the build sandbox.
 
   build_report.py NAME retry           print a ctest regex of the failures to run again
+  build_report.py NAME near            print a ctest regex of the tests near the files in NAME.near
   build_report.py NAME STAGE [TEXT]    write the result (STAGE: error, configure, build, tests)
 
 A PR or fix is compared with main's own result, so it answers only for failures
@@ -14,6 +15,7 @@ import sys
 import xml.etree.ElementTree as ET
 
 OUT, BASE = Path('/srv/out'), Path('/srv/base/result.json')
+FIRST, BUILD = Path('/srv/first'), Path('/srv/build')
 MAX_TESTS, MAX_LINES, MAX_WARNINGS = 25, 40, 20
 ERROR = re.compile(r'error:|undefined reference|multiple definition|No rule to make target|CMake Error')
 REPORT = re.compile(r'SUMMARY:|runtime error:|ERROR: (?:Address|Leak)|ASSERT|Assertion|\bFAIL|terminate called|Timeout')
@@ -85,6 +87,30 @@ def base():
         return {}
 
 
+def near(changed, listed, ninja, src):
+    """Names of the tests that are made from a changed file, or whose own files
+    under tests/ or tools/ name one. A .cpp also counts under its header's name."""
+    made = {}
+    for target, source in re.findall(r'^build (?:\S*/)?CMakeFiles/([^/\s]+)\.dir/\S+\.o: \S+ (\S+)', ninja, re.M):
+        made.setdefault(target, set()).add(source.removeprefix(f'{src}/'))
+    words = {Path(c).name for c in changed} | {Path(c).stem + '.h' for c in changed if Path(c).suffix in ('.cpp', '.cc', '.c', '.mm')}
+    named = re.compile(r'(?<![\w.-])(?:' + '|'.join(map(re.escape, sorted(words))) + r')(?![\w-])') if words else None
+    texts, found = {}, []
+
+    def names_one(name):
+        if name not in texts:
+            path = src / name
+            texts[name] = bool(named and path.is_file() and named.search(path.read_text(errors='replace')))
+        return texts[name]
+
+    for test in listed.get('tests', []):
+        command = test.get('command') or ['']
+        own = {a.removeprefix(f'{src}/') for a in command[1:]} | made.get(Path(command[0]).name, set())
+        if own & set(changed) or any(names_one(o) for o in own if o.startswith(('tests/', 'tools/'))):
+            found.append(test['name'])
+    return found
+
+
 def failing(found):
     return {n for n, (status, _) in found.items() if status == 'fail'}
 
@@ -100,7 +126,9 @@ def summarise(name, stage, text=''):
         return {**result, 'state': 'failed', 'errors': excerpt(log, ERROR, after=2)}
     seen = warnings(read('build.log'))
     first, second = tests(OUT / 'tests.xml'), tests(OUT / 'again.xml')
-    if not first:
+    if (OUT / 'near.json').is_file():
+        result['near'] = True
+    if not first and not (result.get('near') and json.loads(read('near.json')) == []):
         return {**result, 'state': 'error', 'errors': ['The tests did not finish.']}
     bad, old = failing(first), set(known.get('failing', []))
     if name.startswith('commit-'):   # every test ran twice
@@ -123,11 +151,21 @@ def summarise(name, stage, text=''):
     return {**result, 'state': 'failed' if real - old else 'passed'}
 
 
+def regex(tests):
+    return '^(' + '|'.join(re.escape(n) for n in sorted(tests)) + ')$' if tests else ''
+
+
 def main(name, stage, text=''):
+    if stage == 'near':
+        found = near(json.loads((FIRST / f'{name}.near').read_text()), json.loads((BUILD / 'ctest.json').read_text()),
+                     (BUILD / 'out/build.ninja').read_text(errors='replace'), BUILD / 'src')
+        (OUT / 'near.json').write_text(json.dumps(found))
+        print(regex(found))
+        return
     if stage == 'retry':
         bad = failing(tests(OUT / 'tests.xml')) - set(base().get('failing', []))
         if bad and name != 'main':
-            print('^(' + '|'.join(re.escape(n) for n in sorted(bad)) + ')$')
+            print(regex(bad))
         return
     result = summarise(name, stage, text)
     (OUT / 'result.json.new').write_text(json.dumps(result, indent=1))

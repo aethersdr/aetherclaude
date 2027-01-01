@@ -7,7 +7,9 @@
 #   /srv/base    main's compiler cache and test results
 #   /srv/out     receives result.json and the logs
 #   /srv/cache   a PR's or fix's own compiler cache, kept between its builds
-#   /srv/lock    one file per build that may run at the same time
+#   /srv/lock    one file per build that may run at the same time, and "first"
+#   /srv/first   written by build_check.py: names of the builds that go first, and
+#                NAME.near, the files of a fix that only needs the tests near them
 set -uo pipefail
 NAME="$1"
 BIN="$(cd "$(dirname "$0")" && pwd)"
@@ -17,13 +19,23 @@ report() { python3 -I "$BIN/build_report.py" "$@"; }
 say() { echo "[$(date +%T)] $*"; }
 
 # What runs from the source gets 9>&-, so it cannot give the lane away.
+# A build that goes first shares the lock "first" while it waits. The others need
+# that lock alone to take a lane, so they stand back until it has one.
 take_lane() {
     local n
+    [ ! -w /srv/lock/first ] || exec 8>/srv/lock/first
     while :; do
+        if [ -n "$(find "/srv/first/$NAME" -mmin -2 2>/dev/null)" ]; then
+            flock -s 8 2>/dev/null
+        elif [ -w /srv/lock/first ]; then
+            flock -u 8
+            flock -n 8 || { sleep 2; continue; }
+        fi
         for n in $(seq "$LANES"); do
             exec 9>"/srv/lock/lane-$n"
-            flock -n 9 && return
+            flock -n 9 && { exec 8>&-; return; }
         done
+        [ -n "$(find "/srv/first/$NAME" -mmin -2 2>/dev/null)" ] || flock -u 8 2>/dev/null
         sleep 2
     done
 }
@@ -83,7 +95,15 @@ mkdir -p out/Testing/Temporary
 unset MAKEFLAGS
 run_tests() { timeout 60m ctest --test-dir out --no-tests=error --timeout 1200 --output-on-failure \
     --test-output-size-failed 60000 --test-output-truncation middle "$@" 9>&-; }
-run_tests -j "$JOBS" --output-junit /srv/out/tests.xml >/srv/out/tests.log 2>&1
+NEAR=()
+if [ -f "/srv/first/$NAME.near" ]; then
+    ctest --test-dir out --show-only=json-v1 >/srv/build/ctest.json 9>&- && near="$(report "$NAME" near)" \
+        || { report "$NAME" error "The tests near the change could not be listed."; exit 1; }
+    NEAR=(-R "$near")
+fi
+if [ "${#NEAR[@]}" = 0 ] || [ -n "$near" ]; then
+    run_tests "${NEAR[@]}" -j "$JOBS" --output-junit /srv/out/tests.xml >/srv/out/tests.log 2>&1
+fi
 say "$NAME: tested"
 if [[ "$NAME" = commit-* ]]; then
     # The question is where a failure starts, so passes are checked twice too.

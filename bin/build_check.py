@@ -1,9 +1,13 @@
 """Debug builds of PRs and of the agent's own fixes, requested from the sandboxed builder.
 
   build_check.py pr N   build PR N merged with main, once per head commit
-  build_check.py wait N SHA             the report on that head for the reviewer's prompt
-  build_check.py fix N WORKTREE         build the worktree's HEAD for issue N; print the report
+  build_check.py wait N SHA [first]     the report on that head for the reviewer's prompt
+  build_check.py fix N WORKTREE [nits]  build the worktree's HEAD for issue N; print the report
                                         exit 0 passed, 1 failed, 2 no result
+
+With "first", a waiting build gets the next free lane: a person waits for it.
+"nits" does that too, and runs only the tests near what HEAD changed: the PR
+below it has a build of its own.
 
 ac-check@.service does the build (see bin/debug-build.sh). Everything it
 returns was produced while running the change under test, so it is read as
@@ -85,7 +89,7 @@ def parse_result(data):
     return {
         'state': data['state'],
         'stage': data['stage'] if data.get('stage') in ('configure', 'build', 'tests') else 'error',
-        'tests': tests if type(tests) is int else 0,
+        'tests': tests if type(tests) is int else 0, 'near': data.get('near') is True,
         'known': names(data.get('known')), 'flaky': names(data.get('flaky')),
         'errors': lines(data.get('errors'), 40), 'new_warnings': lines(data.get('new_warnings'), 20),
         'more_failed': data['more_failed'] if type(data.get('more_failed')) is int else 0,
@@ -111,11 +115,12 @@ def describe(result):
         out += ['', fence + 'text', *result['errors'], fence]
         return '\n'.join(out)
     count = len(result['failed']) + result['more_failed']
+    ran = f"{result['tests']} tests" + (' near the change' if result.get('near') else '')
     if state == 'passed':
-        out.append(f"**The debug build passed** ({FLAGS}, {against}): {result['tests']} tests, with no failure that main does not have.")
+        out.append(f"**The debug build passed** ({FLAGS}, {against}): {ran}, with no failure that main does not have.")
     else:
         out.append(f"**{count} test{'s fail' if count != 1 else ' fails'} in the debug build that pass on main** "
-                   f"({FLAGS}, {against}, {result['tests']} tests):")
+                   f"({FLAGS}, {against}, {ran}):")
         for f in result['failed']:
             out += ['', f"{chr(96)}{f['test']}{chr(96)}", '', fence + 'text', *f['output'], *f['frames'], fence]
         if result['more_failed']:
@@ -141,10 +146,26 @@ def unit_state(unit):
     return 'queued' if values.get('Job', '0') not in ('', '0') else values.get('ActiveState', '')
 
 
-def wait_for(unit, limit):
+def first_dir():
+    """The folder debug-build.sh reads as /srv/first, readable by its account."""
+    folder = STATE / 'first'
+    folder.mkdir(parents=True, exist_ok=True)
+    folder.chmod(0o755)
+    return folder
+
+
+def go_first(name):
+    """Let this build have the next free lane. Counts for two minutes, so that
+    a run that was stopped holds nobody up."""
+    (first_dir() / name).touch()
+
+
+def wait_for(unit, limit, first=None):
     """True once the unit has ended."""
     end = time.monotonic() + limit
     while time.monotonic() < end:
+        if first:
+            go_first(first)
         if unit_state(unit) in ('inactive', 'failed'):
             return True
         time.sleep(5)
@@ -176,8 +197,9 @@ def baseline_for(repo, commit):
     return {}
 
 
-def build(name, repo, commit):
-    """Build commit merged with the main that the baseline was built from."""
+def build(name, repo, commit, first=False, near=None):
+    """Build commit merged with the main that the baseline was built from. With
+    near, a list of changed files, run only the tests near them."""
     STATE.mkdir(exist_ok=True)
     with open(STATE / f'{name}.lock', 'w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -189,21 +211,27 @@ def build(name, repo, commit):
         if merge.returncode not in (0, 1):
             return {'state': 'error', 'errors': ['the merge with main could not be prepared']}
         tree = merge.stdout.split()[0] if merge.returncode == 0 else commit
-        return {**against(run_build(name, repo, tree), baseline), 'merged': merge.returncode == 0, 'base': base}
+        return {**against(run_build(name, repo, tree, first, near), baseline), 'merged': merge.returncode == 0, 'base': base}
 
 
-def run_build(name, repo, tree):
+def run_build(name, repo, tree, first=False, near=None):
     """Build and test exactly these files in the sandbox."""
     tar = CHECKS / f'in/{name}.tar'
+    only = first_dir() / f'{name}.near'     # the unit mounts the folder when it starts
+    only.unlink(missing_ok=True)
     try:
+        if near is not None:
+            only.write_text(json.dumps(near))
+            only.chmod(0o644)
         git('archive', '-o', str(tar), tree, cwd=repo)
         started = time.time()
         if send(f'check-{name}') != 'queued':
             return {'state': 'error', 'errors': ['the build could not be started']}
-        if not wait_for(f'ac-check@{name}.service', BUILD_LIMIT):
+        if not wait_for(f'ac-check@{name}.service', BUILD_LIMIT, name if first else None):
             return {'state': 'error', 'errors': ['the build did not end in time']}
     finally:
         tar.unlink(missing_ok=True)
+        only.unlink(missing_ok=True)
     path = RESULTS / name / 'result.json'
     fresh = path.is_file() and path.lstat().st_mtime >= started - 2
     return parse_result(read_json(path) if fresh else {})
@@ -316,10 +344,12 @@ def check_pr(number):
             return None
 
 
-def wait_pr(number, sha):
+def wait_pr(number, sha, first=False):
     """The report on this head. A check that is missing is started, once."""
     unit, asked, end = f'ac-pr-check@{number}.service', False, time.monotonic() + WAIT_LIMIT
     while time.monotonic() < end:
+        if first:
+            go_first(f'pr-{number}')
         old = saved(number)
         done = unit_state(unit) in ('inactive', 'failed')
         if old.get('sha') == sha and (old['result']['state'] != 'error' or (asked and done)):
@@ -338,12 +368,14 @@ def main(args):
     if args[0] == 'pr':
         check_pr(int(args[1]))
     elif args[0] == 'wait':
-        print(wait_pr(int(args[1]), args[2]) if CHECKS.is_dir() else 'No debug build ran for this PR.')
+        print(wait_pr(int(args[1]), args[2], 'first' in args[3:]) if CHECKS.is_dir() else 'No debug build ran for this PR.')
     elif args[0] == 'fix':
         if not CHECKS.is_dir():
             return 2
         commit = git('rev-parse', 'HEAD', cwd=args[2]).stdout.strip()
-        result = build(f'issue-{int(args[1])}', args[2], commit)
+        nits = 'nits' in args[3:]
+        near = [f for f in git('diff', '-z', '--no-renames', '--name-only', 'HEAD^', 'HEAD', cwd=args[2]).stdout.split('\0') if f] if nits else None
+        result = build(f'issue-{int(args[1])}', args[2], commit, nits, near)
         print(describe(result))
         return {'passed': 0, 'failed': 1}.get(result['state'], 2)
     return 0
