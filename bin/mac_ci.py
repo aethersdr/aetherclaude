@@ -3,10 +3,11 @@
 
 For a macos-farm offer, only a free permanent farm slot is eligible. CI
 selects the dispatched run before checkout, reads its verdict and owns any
-hosted fallback. Never requeue these offers here. check-macos-hosted and
-main on the new workflow do not invite any dispatch.
+hosted fallback. Never requeue these offers here.
 
-For older CI runs only, each check-macos job that waits for a Mac at GitHub goes to one of these Macs
+Each check-macos-hosted job that waits for a Mac at GitHub, main's included,
+goes to one of the Macs that start VMs; the farm is kept for offers. In older
+CI runs the job is called check-macos, and any of these Macs may take it. It goes
 at once, the longest waiting first. GitHub's own job keeps its place in the
 queue: it ends early if the PR has passed here by then, and builds if not. A
 job that GitHub gave up on without ever running it is taken too.
@@ -26,7 +27,8 @@ start, goes to the next free Mac a minute later, TRIES times in all.
 
 Once a PR's commit has passed here and check-macos is all its CI run still waits
 for, that run is cancelled. AetherSDR's macos-runner-retry.yml then re-runs its
-macos-runner job, which lets check-macos succeed without a Mac. If that doesn't
+macos-farm job (macos-runner in older runs), which finds the pass, so no hosted
+Mac is needed. If that doesn't
 happen, the controller re-runs the job itself. main keeps waiting: its runs save
 the caches.
 
@@ -56,6 +58,9 @@ BRANCH = 'macos-backup'
 WORKFLOW = 'macos-backup.yml'
 EXCLUDE = {'aetherclaude', 'aethersdr-agent', 'aethersdr-agent[bot]'}
 TRUSTED = {'admin', 'maintain', 'write'}
+HOSTED = 'check-macos-hosted'
+MAC_JOBS = {'check-macos', HOSTED}              # the job on a hosted Mac; older runs use the first
+CHOOSERS = {'macos-runner', 'macos-farm'}       # the job that decides whether it is needed
 POLL = 60
 OFFER_POLL = 15
 LOOKBACK_H = 3
@@ -143,11 +148,12 @@ def save(done):
 # ── What may be built ────────────────────────────────────────────────────
 
 def starved(run_id):
+    """The name of the run's Mac job if it never got a Mac, else None."""
     jobs = gh(f'repos/{REPO}/actions/runs/{run_id}/jobs?filter=all&per_page=100')['jobs']
-    mac = [j for j in jobs if j['name'] == 'check-macos']
+    mac = [j for j in jobs if j['name'] in MAC_JOBS]
     if any(j['runner_id'] for j in mac):        # some attempt got a hosted Mac
-        return False
-    return any(j['conclusion'] == 'cancelled' and not j['steps'] for j in mac)
+        return None
+    return next((j['name'] for j in mac if j['conclusion'] == 'cancelled' and not j['steps']), None)
 
 
 def trusted(login):
@@ -207,9 +213,10 @@ def waiting(done):
             if run['id'] in seen or run['head_sha'] in done or run['head_sha'] in active:
                 continue
             seen.add(run['id'])
-            if any(j['name'] == 'check-macos' and j['status'] == 'queued'
-                   for j in gh(f"repos/{REPO}/actions/runs/{run['id']}/jobs?per_page=100")['jobs']):
-                found.append(run)
+            jobs = gh(f"repos/{REPO}/actions/runs/{run['id']}/jobs?per_page=100")['jobs']
+            name = next((j['name'] for j in jobs if j['name'] in MAC_JOBS and j['status'] == 'queued'), None)
+            if name:
+                found.append({**run, 'mac_job': name})
     return sorted(found, key=lambda r: r['created_at'])
 
 
@@ -227,7 +234,7 @@ def candidates(done):
         if key not in cache:                     # unchanged runs cost no API calls
             cache[key] = starved(run['id'])
         if cache[key]:
-            found.append(run)
+            found.append({**run, 'mac_job': cache[key]})
     return found[::-1]
 
 
@@ -257,15 +264,16 @@ def mac_ready(name, mac):
     return '' if answer == 'ready' else answer or 'unreachable'
 
 
-def free_mac(wanted=None):
+def free_mac(wanted=None, vms_only=False):
     """(name of a Mac that can take a job, ''), or (None, why not). Without a
-    wanted one, the next free Mac in the configured order, which goes round."""
+    wanted one, the next free Mac in the configured order, which goes round.
+    vms_only: not one with permanent runners."""
     known, reasons = macs(), {}
     order = [wanted] if wanted else config().get('order') or list(known)
     first = 0 if wanted else turn[0] % len(order)
     for i in [*range(first, len(order)), *range(first)]:
         name = order[i]
-        if name in reasons:
+        if name in reasons or vms_only and 'label' in known.get(name, {}):
             continue
         why = mac_ready(name, known[name]) if name in known else 'unknown Mac'
         if not why:
@@ -449,10 +457,10 @@ def only_mac_waits(run_id):
     """Whether a hosted Mac is all this CI run still waits for. Cancelling it any
     earlier would take the other checks along."""
     jobs = {j['name']: j for j in gh(f'repos/{REPO}/actions/runs/{run_id}/jobs?per_page=100')['jobs']}
-    mac = jobs.pop('check-macos', None)
+    mac = jobs.pop(HOSTED, None) or jobs.pop('check-macos', None)
     jobs.pop('macos-gate', None)
     return bool(mac and mac['status'] == 'queued' and any(x.startswith('macos') for x in mac['labels'])
-                and 'macos-runner' in jobs and all(j['status'] == 'completed' for j in jobs.values()))
+                and CHOOSERS & jobs.keys() and all(j['status'] == 'completed' for j in jobs.values()))
 
 
 def end_waits():
@@ -480,7 +488,7 @@ def follow_up():
             ended[run_id][1] = True              # macos-runner-retry.yml's turn
         elif run['status'] == 'completed':
             del ended[run_id]
-            job = next(j for j in gh(f'repos/{REPO}/actions/runs/{run_id}/jobs?per_page=100')['jobs'] if j['name'] == 'macos-runner')
+            job = next(j for j in gh(f'repos/{REPO}/actions/runs/{run_id}/jobs?per_page=100')['jobs'] if j['name'] in CHOOSERS)
             if is_head(run['head_sha']):
                 gh(f"repos/{REPO}/actions/jobs/{job['id']}/rerun", 'POST')
                 log('started check-macos again in CI run', run_id)
@@ -581,7 +589,7 @@ def poll(said):
                 done[run['head_sha']] = job
                 save(done)
             continue
-        name, why = free_mac()
+        name, why = free_mac(vms_only=run.get('mac_job') == HOSTED)
         if not name:
             if why != said:
                 log('No Mac available:', why)

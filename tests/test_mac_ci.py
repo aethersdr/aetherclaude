@@ -97,7 +97,7 @@ class Trust(Case):
         for jobs, want in (([job()], True), ([job(), job(runner_id=9)], False), ([job(conclusion=None)], False),
                            ([job(steps=[1])], False), ([job(name='check-windows')], False)):
             self.api[path] = {'jobs': jobs}
-            self.assertEqual(mc.starved(5), want)
+            self.assertEqual(bool(mc.starved(5)), want)
 
 
 class Rounds(Case):
