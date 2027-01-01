@@ -2260,6 +2260,18 @@ print(json.dumps(json.loads(opener.open(req, timeout=10).read()).get('data',{}).
 # =====================================================================
 # SKILL: Process Eligible Issues (existing — code fix + PR)
 # =====================================================================
+# Is this issue about CI, workflows or release builds? Only a label of that
+# name or the title decides; the text often mentions CI in passing. Whole
+# words only: "tci", "specific" and Icom's CI-V protocol aren't CI.
+is_ci_work() {
+    printf '%s' "$1" | jq -e '
+        ([.labels[].name | ascii_downcase] | any(IN("github_actions", "ci", "cd", "release", "build", "docker", "workflow")))
+        or ((.title // "") |
+            test("^\\s*(\\[[^\\]]*\\]\\s*)?(ci|cd)(\\([^)]*\\))?!?:"; "i")
+            or test("\\bCI\\b(?![- ]?V\\b)")
+            or test("\\bgithub actions\\b|\\.github/|\\bdockerfile\\b"; "i"))' > /dev/null 2>&1
+}
+
 skill_process_issues() {
     log "--- Skill: Issue Pipeline ---"
     local token="$1"
@@ -2443,8 +2455,6 @@ skill_process_issues() {
         # Check if issue is outside agent scope
         local issue_data
         issue_data=$(github_api GET "/repos/${REPO}/issues/${number}" "$token")
-        local issue_labels_str
-        issue_labels_str=$(echo "$issue_data" | jq -r '[.labels[].name] | join(" ")')
 
         # State override A: maintainer applied 'maintainer-review' to a
         # 'waiting' issue. The waiting branch only advances on a NEW user
@@ -2533,14 +2543,9 @@ skill_process_issues() {
         fi
 
         local out_of_scope=false
-        for label in github_actions ci cd release build docker workflow; do
-            echo "$issue_labels_str" | grep -qi "$label" && out_of_scope=true
-        done
-        local issue_body_raw
-        issue_body_raw=$(echo "$issue_data" | jq -r '.body // ""')
-        echo "$issue_body_raw" | grep -qiE '\.github/workflows|Dockerfile|\.yml.*action|CI.*build|github.actions' && out_of_scope=true
+        is_ci_work "$issue_data" && out_of_scope=true
 
-        # The scope heuristics are keyword guesses over labels/body. The
+        # The scope check is a guess from the labels and the title. The
         # maintainer's aetherclaude-eligible label is an explicit in-scope
         # ruling and outranks them — without this, a resurrected issue
         # (override D) would just re-decline on the next pass.
