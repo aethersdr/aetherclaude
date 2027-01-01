@@ -517,32 +517,50 @@ class Wiring(unittest.TestCase):
             ninja = ''.join(f'build CMakeFiles/{t}.dir/{f}.o: CXX_COMPILER__{t}_Debug {src}/{f} || x\n' for t, f in (
                 ('bar_test', 'tests/bar_test.cpp'), ('foobar_test', 'tests/foobar_test.cpp'), ('direct_test', 'tests/direct_test.cpp'),
                 ('direct_test', 'src/core/Other.cpp')))
-            listed = {'tests': [*({'name': n, 'command': [f'{d}/out/{t}', *a]} for n, t, *a in (
-                ('bar_test', 'bar_test'), ('bar_again', 'bar_test', 'x'), ('foobar_test', 'foobar_test'), ('direct_test', 'direct_test'))),
-                {'name': 'docs', 'command': ['/usr/bin/python3', f'{src}/tests/docs_check.py']}, {'name': 'not_built'}]}
-            for changed, want in ((['src/core/Bar.cpp'], ['bar_test', 'bar_again']), (['src/core/Bar.h'], ['bar_test', 'bar_again']),
-                                  (['src/core/Other.cpp'], ['direct_test']), (['tests/foobar_test.cpp'], ['foobar_test']),
-                                  (['docs/a.md'], ['docs']), (['docs/b.md'], []), ([], [])):
-                self.assertEqual(report.near(changed, listed, ninja, src), want, changed)
+            ninja += ''.join(f'build {t}: CXX_EXECUTABLE_LINKER__{t}_Debug x.o\n' for t in ('bar_test', 'foobar_test', 'direct_test', 'App', 'extra'))
+            ninja += f'build CMakeFiles/App.dir/src/main.cpp.o: CXX_COMPILER__App_Debug {src}/src/main.cpp\n'
+            ninja += 'build all: phony bar_test foobar_test direct_test App lib.a\n'
+            listed = report.registered(f'''# made by CMake
+add_test("bar_test" "{d}/out/bar_test")
+set_tests_properties("bar_test" PROPERTIES  TIMEOUT "30")
+add_test([=[bar_again]=] "{d}/out/bar_test" "--say=\\"x\\"")
+add_test("foobar_test" "{d}/out/foobar_test")
+add_test("direct_test" "{d}/out/direct_test")
+add_test("docs" "/usr/bin/python3" "{src}/tests/docs_check.py" "-DAPP={d}/out/App")
+subdirs("third_party/x")
+''')
+            self.assertEqual([t[0] for t in listed], ['bar_test', 'bar_again', 'foobar_test', 'direct_test', 'docs'])
+            self.assertEqual(listed[1][1], [f'{d}/out/bar_test', '--say="x"'])
+            bar = ['bar_test', 'bar_again']
+            for changed, want in ((['src/core/Bar.cpp'], (bar, ['App', 'bar_test'])), (['src/core/Bar.h'], (bar, ['App', 'bar_test'])),
+                                  (['src/core/Other.cpp'], (['direct_test'], ['App', 'direct_test'])),
+                                  (['tests/foobar_test.cpp', 'README.md'], (['foobar_test'], ['foobar_test'])),
+                                  (['docs/a.md'], (['docs'], ['App'])), (['docs/b.md'], ([], [])), ([], ([], []))):
+                self.assertEqual(report.near(changed, listed, ninja, src, Path(d, 'out')), want, changed)
 
     def test_only_a_nit_fix_leaves_tests_out(self):
         script = (ROOT / 'bin/debug-build.sh').read_text()
-        part = script[script.index('NEAR=()'):script.index('say "$NAME: tested"')]
+        between = lambda a, b: script[script.index(a):script.index(b)]
+        part = between('ONLY=""', 'say "$NAME: compiled') + between('if [ -z "$ONLY" ] || [ -n "$near" ]', 'say "$NAME: tested"')
         with tempfile.TemporaryDirectory() as d:
             part = part.replace('/srv/', f'{d}/')
-            Path(d, 'first').mkdir()
-            Path(d, 'build').mkdir()
-            Path(d, 'out').mkdir()
+            for name in ('first', 'build', 'out'):
+                Path(d, name).mkdir()
 
-            def ran(picked):
-                head = f'set -u; NAME=issue-5 JOBS=8; ctest() {{ :; }}; run_tests() {{ echo "ran $*" >&3; }}; report() {{ {picked}; }}\n'
+            def ran(tests, targets, code=0):
+                Path(d, 'build/near.tests').write_text(tests)
+                Path(d, 'build/near.targets').write_text(targets)
+                head = ('set -u; NAME=issue-5 JOBS=8 JOBARG=(-j 8); timeout() { shift; echo "$*" >&3; }; '
+                        f'run_tests() {{ echo "ran $*" >&3; }}; report() {{ [ "$2" = near ] || echo "$2" >&3; return {code}; }}\n')
                 done = subprocess.run(['bash', '-c', 'exec 3>&1\n' + head + part], capture_output=True, text=True)
-                return done.returncode, done.stdout.split(' --output')[0].strip()
-            self.assertEqual(ran('echo no'), (0, 'ran -j 8'))
+                return [line.split(' --output')[0] for line in done.stdout.splitlines()]
+            build = 'cmake --build out -- -j 8 -k 50'
+            self.assertEqual(ran('^(a)$', 'a\n'), [build, 'ran -j 8'])      # no list: everything
             Path(d, 'first/issue-5.near').write_text('[]')
-            self.assertEqual(ran("echo '^(a|b)$'"), (0, 'ran -R ^(a|b)$ -j 8'))
-            self.assertEqual(ran(':'), (0, ''))
-            self.assertEqual(ran('return 1')[0], 1)
+            self.assertEqual(ran('^(a|b)$', 'a\nb\n'), [f'{build} a b', 'ran -R ^(a|b)$ -j 8'])
+            self.assertEqual(ran('', 'App\n'), [f'{build} App'])
+            self.assertEqual(ran('', ''), [])
+            self.assertEqual(ran('', '', 1), ['error'])
 
     def test_a_result_says_that_only_near_tests_ran(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(report, 'OUT', Path(d)), \

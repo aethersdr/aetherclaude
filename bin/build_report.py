@@ -1,7 +1,8 @@
 """Turn one debug build's logs into result.json. Runs inside the build sandbox.
 
   build_report.py NAME retry           print a ctest regex of the failures to run again
-  build_report.py NAME near            print a ctest regex of the tests near the files in NAME.near
+  build_report.py NAME near            choose the tests near the files in NAME.near, and what to build
+                                       for them: near.tests (a ctest regex) and near.targets
   build_report.py NAME STAGE [TEXT]    write the result (STAGE: error, configure, build, tests)
 
 A PR or fix is compared with main's own result, so it answers only for failures
@@ -87,9 +88,20 @@ def base():
         return {}
 
 
-def near(changed, listed, ninja, src):
-    """Names of the tests that are made from a changed file, or whose own files
-    under tests/ or tools/ name one. A .cpp also counts under its header's name."""
+def registered(text):
+    """(name, command, properties) of each test in a CTestTestfile.cmake. ctest
+    itself leaves out the command of a program that isn't built yet."""
+    quoted = re.compile(r'"((?:[^"\\]|\\.)*)"|\[(=*)\[(.*?)\]\2\]', re.S)
+    words = lambda line: [re.sub(r'\\(.)', r'\1', a) if not c else c for a, _, c in quoted.findall(line)]
+    found = [words(line) for line in re.findall(r'^add_test\((.*)\)$', text, re.M)]
+    properties = {w[0]: line for line in re.findall(r'^set_tests_properties\((.*)\)$', text, re.M) if (w := words(line))}
+    return [(w[0], w[1:], properties.get(w[0], '')) for w in found if len(w) > 1]
+
+
+def near(changed, listed, ninja, src, out):
+    """The tests that are made from a changed file, or whose own files under
+    tests/ or tools/ name one (a .cpp also counts under its header's name), and
+    the programs to build: theirs, and the app if more than tests and docs changed."""
     made = {}
     for target, source in re.findall(r'^build (?:\S*/)?CMakeFiles/([^/\s]+)\.dir/\S+\.o: \S+ (\S+)', ninja, re.M):
         made.setdefault(target, set()).add(source.removeprefix(f'{src}/'))
@@ -103,12 +115,18 @@ def near(changed, listed, ninja, src):
             texts[name] = bool(named and path.is_file() and named.search(path.read_text(errors='replace')))
         return texts[name]
 
-    for test in listed.get('tests', []):
-        command = test.get('command') or ['']
+    programs = set(re.findall(r'^build (\S+): (?:C|CXX)_EXECUTABLE_LINKER__', ninja, re.M))
+    targets = set()
+    for name, command, properties in listed:
         own = {a.removeprefix(f'{src}/') for a in command[1:]} | made.get(Path(command[0]).name, set())
         if own & set(changed) or any(names_one(o) for o in own if o.startswith(('tests/', 'tools/'))):
-            found.append(test['name'])
-    return found
+            found.append(name)
+            targets |= programs & set(re.findall(re.escape(f'{out}/') + r'([\w./+-]+)', ' '.join([*command, properties])))
+    if any(not c.startswith(('tests/', 'docs/')) and not c.endswith('.md') for c in changed):
+        default = re.search(r'^build all: phony(.*)$', ninja, re.M)
+        targets |= {p for p in programs & set(default[1].split() if default else [])
+                    if not any(s.startswith('tests/') for s in made.get(Path(p).name, ()))}
+    return found, sorted(targets)
 
 
 def failing(found):
@@ -157,10 +175,16 @@ def regex(tests):
 
 def main(name, stage, text=''):
     if stage == 'near':
-        found = near(json.loads((FIRST / f'{name}.near').read_text()), json.loads((BUILD / 'ctest.json').read_text()),
-                     (BUILD / 'out/build.ninja').read_text(errors='replace'), BUILD / 'src')
+        out = BUILD / 'out'
+        listed = [t for f in sorted(out.rglob('CTestTestfile.cmake')) for t in registered(f.read_text(errors='replace'))]
+        if not listed:
+            sys.exit('no tests are registered')
+        found, targets = near(json.loads((FIRST / f'{name}.near').read_text()), listed,
+                              (out / 'build.ninja').read_text(errors='replace'), BUILD / 'src', out)
         (OUT / 'near.json').write_text(json.dumps(found))
-        print(regex(found))
+        (BUILD / 'near.tests').write_text(regex(found))
+        (BUILD / 'near.targets').write_text(''.join(f'{t}\n' for t in targets))
+        print(len(found), 'tests near the change; building', ' '.join(targets) or 'nothing')
         return
     if stage == 'retry':
         bad = failing(tests(OUT / 'tests.xml')) - set(base().get('failing', []))

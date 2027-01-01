@@ -9,7 +9,7 @@
 #   /srv/cache   a PR's or fix's own compiler cache, kept between its builds
 #   /srv/lock    one file per build that may run at the same time, and "first"
 #   /srv/first   written by build_check.py: names of the builds that go first, and
-#                NAME.near, the files of a fix that only needs the tests near them
+#                NAME.near, the files of a fix that only needs what is near them
 set -uo pipefail
 NAME="$1"
 BIN="$(cd "$(dirname "$0")" && pwd)"
@@ -82,7 +82,17 @@ say "$NAME: configured"
 # Ninja takes its job slots from the host's jobserver.
 POOL=/run/ac-jobserver/fifo
 if [ -p "$POOL" ]; then export MAKEFLAGS="-j --jobserver-auth=fifo:$POOL"; JOBARG=(); else JOBARG=(-j "$JOBS"); fi
-timeout 90m cmake --build out -- "${JOBARG[@]}" -k 50 >/srv/out/build.log 2>&1 9>&- || { report "$NAME" build; exit 1; }
+# A fix with a NAME.near builds and runs only what belongs to its files.
+ONLY="" TARGETS=() NEAR=()
+if [ -f "/srv/first/$NAME.near" ]; then
+    report "$NAME" near || { report "$NAME" error "The tests near the change could not be chosen."; exit 1; }
+    ONLY=1 near="$(cat /srv/build/near.tests)"
+    mapfile -t TARGETS </srv/build/near.targets
+    NEAR=(-R "$near")
+fi
+if [ -z "$ONLY" ] || [ "${#TARGETS[@]}" -gt 0 ]; then
+    timeout 90m cmake --build out -- "${JOBARG[@]}" -k 50 "${TARGETS[@]}" >/srv/out/build.log 2>&1 9>&- || { report "$NAME" build; exit 1; }
+fi
 say "$NAME: compiled; $(ccache --print-stats | awk '/^(direct|preprocessed)_cache_hit|^remote_storage_hit|^cache_miss/{printf "%s=%s ", $1, $2}')"
 
 # Qt would write to the host's journal; its messages belong in the test output.
@@ -95,13 +105,7 @@ mkdir -p out/Testing/Temporary
 unset MAKEFLAGS
 run_tests() { timeout 60m ctest --test-dir out --no-tests=error --timeout 1200 --output-on-failure \
     --test-output-size-failed 60000 --test-output-truncation middle "$@" 9>&-; }
-NEAR=()
-if [ -f "/srv/first/$NAME.near" ]; then
-    ctest --test-dir out --show-only=json-v1 >/srv/build/ctest.json 9>&- && near="$(report "$NAME" near)" \
-        || { report "$NAME" error "The tests near the change could not be listed."; exit 1; }
-    NEAR=(-R "$near")
-fi
-if [ "${#NEAR[@]}" = 0 ] || [ -n "$near" ]; then
+if [ -z "$ONLY" ] || [ -n "$near" ]; then
     run_tests "${NEAR[@]}" -j "$JOBS" --output-junit /srv/out/tests.xml >/srv/out/tests.log 2>&1
 fi
 say "$NAME: tested"
