@@ -7033,6 +7033,9 @@ def _parse_orchestrator_line(line):
     m = re.search(r'Special review of PR #(\d+):? (.+?)(?: ---)?$', line)
     if m: skill = 'special-review'; detail = f'PR #{m.group(1)}: {m.group(2)}'
 
+    m = re.search(r'Explaining CI failure on PR #(\d+)', line)
+    if m: skill = 'explain-ci'; detail = f'PR #{m.group(1)}'
+
     m = re.search(r'Checking #(\d+) for duplicates', line)
     if m: skill = 'detect-duplicate'; detail = f'Issue #{m.group(1)}'
 
@@ -9427,7 +9430,7 @@ fh+=`<div class="modal-finding SAFE clickable" style="margin-bottom:2px;padding:
 fh+=`<span style="color:#607080;margin-right:8px">${esc(startStr)}</span>`;
 if(dur)fh+=`<span style="color:#80ffaa;margin-right:6px">(${dur})</span>`;
 fh+=`<span style="color:#b3831c;margin-right:6px">${Number(t.event_count||0).toLocaleString()} ev</span>`;
-if(evType)fh+=`<span style="color:#5de3ff;margin-right:6px">${esc(evType)}</span>`;
+if(evType)fh+=`<span style="color:#5de3ff;margin-right:6px" title="Started by: ${esc(t.trigger)}">${esc(evType)}</span>`;
 fh+=`<span>${esc(summary.substring(0,80))}</span>`;
 fh+='</div>';}
 fh+='</div>';}
@@ -11962,7 +11965,8 @@ function loadRecentTraces(){
       opt.value=t.trace_id;
       const t8=t.trace_id.substring(0,8);
       const ts=t.first_ts?(new Date(t.first_ts)).toLocaleString():'?';
-      opt.textContent=`${t8}…  ${ts}  (${t.event_count} events) ${t.summary.substring(0,60)}`;
+      opt.textContent=`${t8}…  ${ts}  (${t.event_count} events) ${t.summary.substring(0,90)}`;
+      if(t.trigger)opt.title='Started by: '+t.trigger;
       sel.appendChild(opt);
     }
     // If URL has ?trace= and matches a known trace, preselect
@@ -12713,6 +12717,53 @@ function render(p){
 }
 </script>
 </body></html>"""
+
+# What a run worked on, by skill row and by the flow of its eval_results rows
+# (the only record of it for CI explanations before they had a skill row).
+_RUN_WORK = {
+    'skill:special-review': ('Special review of PR', 'review'),
+    'skill:review-pr': ('Review of PR', 'review'),
+    'skill:explain-ci': ('CI failure on PR', 'ci'),
+    'skill:implement-fix': ('Fix for issue', 'implement'),
+    'skill:triage-issue': ('Triage of issue', 'triage'),
+    'skill:detect-duplicate': ('Duplicate check of issue', 'duplicate'),
+    'skill:@mention': ('Reply to a mention on', 'mention'),
+    'skill:respond-discussion': ('Reply in discussion', 'discussion'),
+}
+_FLOW_LABEL = {flow: label for label, flow in reversed(_RUN_WORK.values())}
+
+
+def _run_labels(conn, trace_ids):
+    """{trace_id: 'Review of PR #8403: title'} for the runs that worked on an
+    issue or PR, from what they did rather than from the event that started
+    them. A run can work on several; one that did nothing is left out."""
+    work = {}       # trace -> {(flow, number): [label, title]}, in order
+    marks = ','.join('?' * len(trace_ids))
+    for tid, binary, args in conn.execute(
+            f"SELECT trace_id, binary_name, args FROM events WHERE trace_id IN ({marks}) "
+            "AND source = 'skill-dispatch' ORDER BY id", trace_ids):
+        m = re.match(r'\D*#(\d+)(?:: (.*))?', args or '', re.S)
+        if binary not in _RUN_WORK or not m:
+            continue
+        label, flow = _RUN_WORK[binary]
+        item = work.setdefault(tid, {}).setdefault((flow, m.group(1)), [label, ''])
+        if binary == 'skill:review-pr':
+            item[1] = m.group(2) or ''
+    for tid, flow, ref in conn.execute(
+            f"SELECT trace_id, flow, ref FROM eval_results WHERE trace_id IN ({marks}) "
+            "AND kind = 'run' ORDER BY id", trace_ids):
+        if flow in _FLOW_LABEL and ref:
+            work.setdefault(tid, {}).setdefault((flow, str(ref)), [_FLOW_LABEL[flow], ''])
+    out = {}
+    for tid, items in work.items():
+        by_label = {}
+        for (flow, number), (label, title) in items.items():
+            if flow == 'duplicate' and ('triage', number) in items:
+                continue        # the first step of that triage
+            by_label.setdefault(label, []).append(f'#{number}' + (f': {title}' if title and len(items) == 1 else ''))
+        out[tid] = ' · '.join(f"{label} {', '.join(refs)}" for label, refs in by_label.items())
+    return out
+
 
 def _classify_agent_walk_stage(typ, src, args, binary):
     """Return 1..10 for the 10 walk stages; 0 if uncategorized.
@@ -14638,10 +14689,10 @@ a{{color:#0a6aba}}
                     "       COUNT(*) AS event_count, "
                     "       (SELECT args FROM events e2 "
                     "        WHERE e2.trace_id = events.trace_id AND e2.type='WEBHOOK' "
-                    "        LIMIT 1) AS webhook_summary, "
+                    "        ORDER BY id LIMIT 1) AS webhook_summary, "
                     "       (SELECT binary_name FROM events e3 "
                     "        WHERE e3.trace_id = events.trace_id AND e3.type='WEBHOOK' "
-                    "        LIMIT 1) AS webhook_binary "
+                    "        ORDER BY id LIMIT 1) AS webhook_binary "
                     "FROM events "
                     "WHERE trace_id IS NOT NULL AND LENGTH(trace_id) > 8 "
                     + claude_filter +
@@ -14655,11 +14706,13 @@ a{{color:#0a6aba}}
                     "ORDER BY first_ts DESC LIMIT ?",
                     (limit,)
                 ).fetchall()
+                labels = _run_labels(conn, [r[0] for r in rows])
                 conn.close()
                 traces = [{
                     'trace_id': r[0], 'first_ts': r[1], 'last_ts': r[2],
                     'event_count': r[3],
-                    'summary': r[4] or '(no webhook event)',
+                    'summary': labels.get(r[0]) or r[4] or '(no webhook event)',
+                    'trigger': r[4] or '',
                     'binary': r[5] or '',
                 } for r in rows]
                 with _picker_cache_lock:
