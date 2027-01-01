@@ -306,29 +306,19 @@ class PricingTests(unittest.TestCase):
                                       ('claude-haiku-5-5', [100_001, 0, 0, 0]),
                                       ('claude-opus-5-6', [100_000, 0, 0, 0])]]
 
-    def test_session_and_marker_price_each_request_before_summing(self):
+    def test_session_prices_each_request_before_summing(self):
         with tempfile.TemporaryDirectory(prefix='all-model-cost-') as tmp:
             project = Path(tmp) / '-project'
             project.mkdir()
             path = project / 'session.jsonl'
-            path.touch()
-            previous = self.bot.SESSION_ROOT, self.bot.SESSION_GLOB, self.bot.OFFSET_FILE
-            self.bot.SESSION_ROOT = tmp
-            self.bot.SESSION_GLOB = str(project / '*.jsonl')
-            self.bot.OFFSET_FILE = str(Path(tmp) / 'offsets.json')
+            path.write_text(''.join(json.dumps(record) + '\n' for record in self.usage_records()))
+            previous, self.bot.SESSION_ROOT = self.bot.SESSION_ROOT, tmp
             try:
-                _, _, usd = self.bot.read_usage_since_marker()
-                self.assertEqual(usd, 0)
-                path.write_text(''.join(json.dumps(record) + '\n' for record in self.usage_records()))
-                for reader in [lambda: self.bot.read_usage_for_session('session'),
-                               self.bot.read_usage_since_marker]:
-                    model, totals, usd = reader()
-                    self.assertEqual(totals['input_tokens'], 400_001)
-                    self.assertAlmostEqual(usd, .4700005)
-                _, _, usd = self.bot.read_usage_since_marker()
-                self.assertEqual(usd, 0)
+                model, totals, usd = self.bot.read_usage_for_session('session')
+                self.assertEqual(totals['input_tokens'], 400_001)
+                self.assertAlmostEqual(usd, .4700005)
             finally:
-                self.bot.SESSION_ROOT, self.bot.SESSION_GLOB, self.bot.OFFSET_FILE = previous
+                self.bot.SESSION_ROOT = previous
 
     def test_dashboard_totals_keep_per_request_haiku_tiers(self):
         class EndScan(BaseException):
@@ -387,21 +377,14 @@ class PricingTests(unittest.TestCase):
             project = Path(tmp) / '-project'
             project.mkdir()
             path = project / 'session.jsonl'
-            path.touch()
-            previous = self.bot.SESSION_ROOT, self.bot.SESSION_GLOB, self.bot.OFFSET_FILE
-            self.bot.SESSION_ROOT = tmp
-            self.bot.SESSION_GLOB = str(project / '*.jsonl')
-            self.bot.OFFSET_FILE = str(Path(tmp) / 'offsets.json')
+            path.write_text(''.join(json.dumps(r) + '\n' for r in self.split_response_records()))
+            previous, self.bot.SESSION_ROOT = self.bot.SESSION_ROOT, tmp
             try:
-                self.bot.read_usage_since_marker()
-                path.write_text(''.join(json.dumps(r) + '\n' for r in self.split_response_records()))
-                for reader in [lambda: self.bot.read_usage_for_session('session'),
-                               self.bot.read_usage_since_marker]:
-                    model, totals, usd = reader()
-                    self.assertEqual(totals['input_tokens'], 100_000)
-                    self.assertAlmostEqual(usd, .40)
+                model, totals, usd = self.bot.read_usage_for_session('session')
+                self.assertEqual(totals['input_tokens'], 100_000)
+                self.assertAlmostEqual(usd, .40)
             finally:
-                self.bot.SESSION_ROOT, self.bot.SESSION_GLOB, self.bot.OFFSET_FILE = previous
+                self.bot.SESSION_ROOT = previous
 
         class EndScan(BaseException):
             pass

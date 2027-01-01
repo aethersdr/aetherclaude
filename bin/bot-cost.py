@@ -12,7 +12,7 @@ and the audit row already stored the precise figure anyway).
 Invoked from bash (run-agent.sh) and node (create-pr.js,
 github-mcp-server.js). Two subcommands:
 
-  wrap          read usage since marker, append footer, log audit row,
+  wrap          read the session's usage, append footer, log audit row,
                 print body+footer to stdout
   backfill-url  set comment_url on the most recent audit row matching
                 --target (called after the POST returns the URL)
@@ -109,10 +109,8 @@ def scrub_framework_tags(body):
     return cleaned, strip_events
 
 
-SESSION_GLOB = os.path.expanduser('~/.claude/projects/**/*.jsonl')
 SESSION_ROOT = os.path.expanduser('~/.claude/projects')
 DB_PATH      = os.environ.get('ACTIONS_DB',       f'{HOST["AC_DATA"]}/issue-actions.db')
-OFFSET_FILE  = os.environ.get('BOT_COST_OFFSETS', f'{HOST["AC_DATA"]}/.bot-cost-offsets.json')
 
 
 def cost_for(model, counts):
@@ -205,86 +203,6 @@ def read_usage_for_session(session_id):
                                         'subagents', 'agent-*.jsonl'))
     model_seen, usd = _sum_usage_records(main_paths + sub_paths, totals, None)
     return (model_seen or FALLBACK_MODEL), totals, usd
-
-
-def read_usage_since_marker():
-    """Sum usage records appearing after each session JSONL's last-read
-    byte offset. Returns (model_seen_or_fallback, totals, usd). Advances the
-    offsets file even on partial failure (next call won't double-count
-    bytes we already managed to read)."""
-    try:
-        with open(OFFSET_FILE) as fh:
-            offsets = json.load(fh)
-    except (FileNotFoundError, json.JSONDecodeError):
-        offsets = None
-
-    totals = {
-        'input_tokens': 0,
-        'output_tokens': 0,
-        'cache_read_input_tokens': 0,
-        'cache_creation_input_tokens': 0,
-    }
-    model_seen = None
-    seen, usd = set(), 0.0
-    new_offsets = dict(offsets) if offsets is not None else {}
-
-    paths = glob.glob(SESSION_GLOB, recursive=True)
-
-    # First-ever run: don't sum the entire history. Seed offsets at EOF
-    # and report zero. The very first post will under-report; everything
-    # after is accurate.
-    if offsets is None:
-        for path in paths:
-            try:
-                new_offsets[path] = os.path.getsize(path)
-            except OSError:
-                pass
-        _save_offsets(new_offsets)
-        return FALLBACK_MODEL, totals, 0.0
-
-    for path in paths:
-        try:
-            size = os.path.getsize(path)
-        except OSError:
-            continue
-        start = offsets.get(path, 0)
-        # If a file shrank (truncation or rotation), start over.
-        if start > size:
-            start = 0
-        if start >= size:
-            new_offsets[path] = size
-            continue
-        try:
-            with open(path, 'rb') as fh:
-                fh.seek(start)
-                chunk = fh.read()
-            new_offsets[path] = start + len(chunk)
-        except OSError:
-            continue
-        for raw in chunk.splitlines():
-            if b'"usage"' not in raw:
-                continue
-            try:
-                rec = json.loads(raw)
-            except (json.JSONDecodeError, UnicodeDecodeError):
-                continue
-            msg = rec.get('message') or {}
-            u = msg.get('usage') or {}
-            if not u:
-                continue
-            model_seen, cost = _accumulate_usage(msg, totals, model_seen, seen)
-            usd += cost
-
-    _save_offsets(new_offsets)
-    return (model_seen or FALLBACK_MODEL), totals, usd
-
-
-def _save_offsets(offsets):
-    tmp = OFFSET_FILE + '.tmp'
-    os.makedirs(os.path.dirname(OFFSET_FILE), exist_ok=True)
-    with open(tmp, 'w') as fh:
-        json.dump(offsets, fh)
-    os.replace(tmp, OFFSET_FILE)
 
 
 def _ensure_schema(conn):
@@ -482,7 +400,8 @@ def cmd_wrap(args):
     if session_id:
         model, totals, usd = read_usage_for_session(session_id)
     else:
-        model, totals, usd = read_usage_since_marker()
+        # No session, no cost: other runs' usage is never this post's.
+        model, totals, usd = FALLBACK_MODEL, dict.fromkeys(TOKEN_KEYS, 0), 0.0
     try:
         log_audit(model, totals, usd, args.kind, target,
                   args.run_id or os.environ.get('RUN_ID', ''))
@@ -490,9 +409,8 @@ def cmd_wrap(args):
         # Never block a post on audit-log failure; surface to stderr.
         sys.stderr.write('bot-cost: audit log failed: {}\n'.format(e))
 
-    # Skip the footer entirely when there's no measurable usage delta
-    # (first-ever invocation seeds offsets at EOF and returns zero; some
-    # webhook-only short-circuit paths also produce no LLM calls). A
+    # Skip the footer entirely when the post has no usage of its own
+    # (many posts are written without calling Claude). A
     # "$0.0000" footer on those is misleading — operator reads it as
     # "the model is free" or "the cost-tracker is broken". The audit
     # row is still written above so we have a record that the post
@@ -541,8 +459,8 @@ def main():
                         'to. Reads usage ONLY from this session\'s JSONL '
                         'and its sub-agents, ignoring all other concurrent '
                         'sessions. Falls back to env CLAUDE_SESSION_ID / '
-                        'LAST_CLAUDE_SESSION_ID, then to the legacy '
-                        'offset-marker reader if neither is set.')
+                        'LAST_CLAUDE_SESSION_ID; without any of them the '
+                        'post gets no cost footer.')
     grp = w.add_mutually_exclusive_group(required=True)
     grp.add_argument('--body', help='inline body text, or "-" for stdin')
     grp.add_argument('--body-file', help='path to file containing body')

@@ -320,9 +320,7 @@ post_bot_comment() {
     # attributes only THIS run's tokens, not whatever happens to have
     # been written across all session JSONLs since the last marker.
     # Empty when post_bot_comment is called without a preceding claude
-    # call (e.g., bare welcome message) — bot-cost.py falls back to
-    # legacy offset behavior in that case, but the result is zero tokens
-    # since there was no LLM work.
+    # call (e.g., bare welcome message): the post then gets no footer.
     session_arg=()
     if [ -n "${LAST_CLAUDE_SESSION_ID:-}" ]; then
         session_arg=(--session-id "$LAST_CLAUDE_SESSION_ID")
@@ -2120,7 +2118,8 @@ skill_detect_duplicates() {
     local recent_issues
     recent_issues=$(github_api GET "/repos/${REPO}/issues?state=open&sort=created&direction=desc&per_page=5" "$token")
 
-    echo "$recent_issues" | jq -c '.[] | select(.pull_request == null)' | while read -r item; do
+    # Not a pipe into the loop: its session ID must outlive the loop.
+    while read -r item; do
         local number title body word_count
         number=$(echo "$item" | jq -r '.number')
         title=$(echo "$item" | jq -r '.title')
@@ -2175,6 +2174,7 @@ print('yes' if row else '')
         cd "$WORKSPACE"
         claim_acquire "dup_check" "$number" || { log "#${number} duplicate check claimed by another run, skipping"; continue; }
         run_claude "$prompt" "$dup_log" || log "ERROR: Duplicate check failed for #${number}"
+        DUP_CHECK_ISSUE="$number"
 
         # If Claude just posted a possible-duplicate question, park the
         # issue in 'waiting' so triage/implement (which run AFTER this
@@ -2195,7 +2195,7 @@ print('yes' if row else '')
                 set_state "issue_${number}_state" "waiting"
             fi
         fi
-    done
+    done < <(echo "$recent_issues" | jq -c '.[] | select(.pull_request == null)')
 }
 
 # =====================================================================
@@ -2374,6 +2374,10 @@ skill_process_issues() {
         local number title
         number=$(echo "$issue" | jq -r '.number')
         title=$(echo "$issue" | jq -r '.title')
+
+        # A post's cost is its own issue's: keep only this issue's duplicate check.
+        [ "${DUP_CHECK_ISSUE:-}" = "$number" ] || unset LAST_CLAUDE_SESSION_ID
+        DUP_CHECK_ISSUE=""
 
         # GUARD 1: Walk this issue's branch versions (issue-N, issue-N-v2, …)
         # and tally their PRs. Only an OPEN PR blocks processing — merged or
