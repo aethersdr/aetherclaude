@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 """Runs AetherSDR's macOS build on the maintainers' own Macs, before GitHub's.
 
-Each check-macos job that waits for a Mac at GitHub goes to one of these Macs
+For a macos-farm offer, only a free permanent farm slot is eligible. CI
+selects the dispatched run before checkout, reads its verdict and owns any
+hosted fallback. Never requeue these offers here. check-macos-hosted and
+main on the new workflow do not invite any dispatch.
+
+For older CI runs only, each check-macos job that waits for a Mac at GitHub goes to one of these Macs
 at once, the longest waiting first. GitHub's own job keeps its place in the
 queue: it ends early if the PR has passed here by then, and builds if not. A
 job that GitHub gave up on without ever running it is taken too.
@@ -52,6 +57,7 @@ WORKFLOW = 'macos-backup.yml'
 EXCLUDE = {'aetherclaude', 'aethersdr-agent', 'aethersdr-agent[bot]'}
 TRUSTED = {'admin', 'maintain', 'write'}
 POLL = 60
+OFFER_POLL = 15
 LOOKBACK_H = 3
 JOB_LIMIT = 60 * 60
 PICKUP = 5 * 60         # how long a permanent runner may take to accept a job
@@ -341,18 +347,20 @@ def run_job(name, status_sha, build_sha, what):
             active.pop(status_sha, None)
 
 
-def run_permanent(name, status_sha, build_sha, what):
+def run_permanent(name, status_sha, build_sha, what, ci_job=None):
     """run_job for a Mac with permanent runners."""
     run, pause, again = None, PAUSE, True
     try:
         label = macs()[name]['label']
+        inputs = {'status_sha': status_sha, 'build_sha': build_sha, 'runner_label': label}
+        if ci_job:
+            inputs['ci_job'] = str(ci_job)
         run = gh(f'repos/{REPO}/actions/workflows/{WORKFLOW}/dispatches', 'POST',
-                 {'ref': BRANCH, 'return_run_details': True,
-                  'inputs': {'status_sha': status_sha, 'build_sha': build_sha, 'runner_label': label}})['workflow_run_id']
+                 {'ref': BRANCH, 'return_run_details': True, 'inputs': inputs})['workflow_run_id']
         log(f'dispatched {what} to {name} as run {run}')
         began, job = time.time(), {}
         while job.get('status') != 'completed':
-            time.sleep(30)
+            time.sleep(10 if ci_job and not job.get('runner_id') else 30)
             waited = time.time() - began
             try:
                 jobs = gh(f'repos/{REPO}/actions/runs/{run}/jobs')['jobs']
@@ -360,7 +368,8 @@ def run_permanent(name, status_sha, build_sha, what):
             except RuntimeError as e:
                 log(f'run {run}:', e)
             else:
-                if waited > PICKUP and job.get('status') in (None, 'queued'):
+                if ((ci_job and waited >= 60 and job.get('status') == 'queued')
+                        or (not ci_job and waited > PICKUP and job.get('status') in (None, 'queued'))):
                     pause = AWAY
                     raise RuntimeError('no runner took it')
             if waited > JOB_LIMIT + 300:
@@ -372,9 +381,13 @@ def run_permanent(name, status_sha, build_sha, what):
         log(f'finished {what}')
     except Exception as e:                       # one bad job must not stop the service
         log(f'FAILED {what} on {name}: {e}')
-        if again:
+        if ci_job:
+            # A closed offer is normal. Only sideline a farm that never picked up.
+            if pause == AWAY:
+                away[name] = time.time() + pause
+        elif again:
             give_back(status_sha, name, what, pause)
-        if run:
+        if run and (not ci_job or pause == AWAY):
             try:
                 gh(f'repos/{REPO}/actions/runs/{run}/cancel', 'POST')
             except RuntimeError:
@@ -504,6 +517,49 @@ def by_hand():
     start(name, job)
 
 
+def offer_farm(seen):
+    """One shot per live CI offer. The exact CI job ID changes on a rerun."""
+    known = macs()
+    name = next((n for n, m in known.items() if m.get('label') == 'aether-mac-farm'), None)
+    if not name or mac_ready(name, known[name]):
+        return
+    path = f'repos/{REPO}/actions/workflows/ci.yml/runs?event=pull_request&per_page=100'
+    runs = [r for r in gh(path)['workflow_runs'] if r['status'] in ('queued', 'in_progress')]
+    seen.intersection_update((r['id'], r['run_attempt']) for r in runs)
+    done = load()
+    for run in reversed(runs):
+        if run['event'] != 'pull_request':
+            continue
+        key = run['id'], run['run_attempt']
+        if key in seen or run['head_sha'] in active:
+            continue
+        if mac_ready(name, known[name]):
+            return
+        jobs = gh(f"repos/{REPO}/actions/runs/{key[0]}/attempts/{key[1]}/jobs")['jobs']
+        offer = next((j for j in jobs if j['name'] == 'macos-farm'), None)
+        if not offer or offer['status'] != 'in_progress':
+            if (offer and offer['status'] == 'completed') or any(j['name'] == 'macos-runner' for j in jobs):
+                seen.add(key)
+            continue
+        token = f"offer-{offer['id']}"
+        if token in done:
+            seen.add(key)
+            continue
+        job = resolve(run)
+        if isinstance(job, str):
+            log(f"skip {run['head_sha'][:9]}: {job}")
+            seen.add(key)
+            continue
+        if not workflow_current():
+            return
+        # Save before dispatch. Even a lost POST response or a service restart
+        # must not send a second job. The worker checks acceptance before checkout.
+        done[token] = job[0]
+        save(done)
+        seen.add(key)
+        start(name, (*job, offer['id']))
+
+
 def poll(said):
     """One round. said: what the last one logged as the reason to wait."""
     put_back()
@@ -539,18 +595,25 @@ def poll(said):
 def main():
     me, said = Path(__file__), None
     version = me.stat().st_mtime_ns
+    seen, legacy_due = set(), 0
     log('watching', REPO, 'for', ', '.join(macs()))
     while True:
         try:
-            said = poll(said)
+            offer_farm(seen)
         except Exception as e:
-            log('poll:', e)
-        try:
-            follow_up()
-            end_waits()
-        except Exception as e:
-            log('ending waits:', e)
-        time.sleep(POLL)
+            log('farm offers:', e)
+        if time.monotonic() >= legacy_due:
+            try:
+                said = poll(said)
+            except Exception as e:
+                log('poll:', e)
+            try:
+                follow_up()
+                end_waits()
+            except Exception as e:
+                log('ending waits:', e)
+            legacy_due = time.monotonic() + POLL
+        time.sleep(OFFER_POLL)
         # A deploy replaces this file. Take the new one between jobs; systemd starts it.
         if not active and not ended and me.stat().st_mtime_ns != version:
             put_back()

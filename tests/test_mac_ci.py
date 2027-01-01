@@ -382,7 +382,7 @@ class Permanent(Case):
     def sleep(self, seconds):
         self.now += seconds
 
-    def job(self, *states):
+    def job(self, *states, ci_job=None):
         """run_permanent, with what GitHub says about the job each time it is asked; the last answer stays."""
         states = list(states)
         real = self.gh
@@ -396,7 +396,7 @@ class Permanent(Case):
             return real(path, method, body)
         mc.active[HEAD] = 'farm'
         with mock.patch.object(mc, 'gh', gh):
-            mc.run_permanent('farm', HEAD, MERGE, '#7')
+            mc.run_permanent('farm', HEAD, MERGE, '#7', ci_job)
         self.assertEqual(mc.active, {})
         return any(c[1].endswith('/cancel') for c in self.calls)
 
@@ -419,6 +419,51 @@ class Permanent(Case):
             self.assertEqual(mc.free_mac(), (None, 'farm: away'))
             self.now += mc.PAUSE if state.get('conclusion') else mc.AWAY
             self.assertEqual(mc.free_mac(), ('farm', ''))
+
+    def test_offer_targets_only_the_farm_once_even_after_restart(self):
+        path = f'{P}/actions/workflows/ci.yml/runs?event=pull_request&per_page=100'
+        self.api[path] = {'workflow_runs': [pr_run(status='in_progress')]}
+        jobs = f'{P}/actions/runs/5/attempts/1/jobs'
+        offer = {'id': 42, 'name': 'macos-farm', 'status': 'in_progress'}
+        self.api[jobs] = {'jobs': [offer]}
+        with mock.patch.object(mc, 'start') as start:
+            mc.offer_farm(set())
+            mc.offer_farm(set())
+            start.assert_called_once_with('farm', (HEAD, MERGE, '#7 by ann', 42))
+            self.api[path]['workflow_runs'][0]['run_attempt'] = 2
+            self.api[jobs.replace('/1/', '/2/')] = {'jobs': [dict(offer, id=43)]}
+            mc.offer_farm(set())
+            self.assertEqual(start.call_count, 2)
+            self.assertEqual(start.call_args.args[1][-1], 43)
+
+    def test_no_offer_for_hosted_fallback_busy_farm_untrusted_or_stale_merge(self):
+        path = f'{P}/actions/workflows/ci.yml/runs?event=pull_request&per_page=100'
+        self.api[path] = {'workflow_runs': [pr_run(status='queued')]}
+        offer = {'id': 42, 'name': 'macos-farm', 'status': 'in_progress'}
+        self.api[f'{P}/actions/runs/5/attempts/1/jobs'] = {'jobs': [offer]}
+        with mock.patch.object(mc, 'start') as start:
+            for obj, change in ((offer, {'name': 'check-macos-hosted'}), (offer, {'status': 'completed'}),
+                                (offer, {'status': 'queued'}), (mc.active, {'x': 'farm', 'y': 'farm'}),
+                                (self.pr, {'mergeable': False}), (self.pr['user'], {'login': 'outsider'}),
+                                (self.api[f'{P}/contents/.github/workflows/{mc.WORKFLOW}?ref=main'], {'sha': 'w2'})):
+                with self.subTest(change), mock.patch.dict(obj, change):
+                    mc.offer_farm(set())
+                    start.assert_not_called()
+            self.assertFalse(mc.load())
+            with mock.patch.object(mc, 'macs', return_value={'vm': {'address': '192.0.2.1'}}):
+                mc.offer_farm(set())
+                start.assert_not_called()
+
+    def test_offers_never_go_back_to_the_dispatch_queue(self):
+        self.assertFalse(self.job({'status': 'completed', 'conclusion': 'failure'}, ci_job=42))
+        self.assertEqual(self.calls[0][2]['inputs']['ci_job'], '42')
+        self.assertFalse(self.job(*[{'status': 'in_progress', 'runner_id': 7}] * 40,
+                                  {'status': 'completed', 'conclusion': 'success'}, ci_job=43))
+        self.assertEqual(mc.away, {})
+        before = self.now
+        self.assertTrue(self.job({'status': 'queued'}, ci_job=44))
+        self.assertEqual(self.now - before, 60)
+        self.assertEqual((mc.back, mc.tries), (set(), {}))
 
     def test_places_and_how_it_starts(self):
         mc.active.update(x='farm', y='farm')

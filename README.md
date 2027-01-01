@@ -251,6 +251,13 @@ the `public_repo` scope: the same command with `set-fork-token`.
   The token is a fine-grained one for AetherSDR: Actions write, Contents and Pull
   requests read, and the organization's Self-hosted runners write
 
+For CI runs with a `macos-farm` job, the controller checks for offers every
+15 seconds. Only a free `aether-mac-farm` slot gets the verified PR merge.
+The worker checks that CI selected its run before checkout. CI owns the
+60-second pickup window, the verdict and any hosted fallback. A missed
+offer is safe. Do not send `check-macos-hosted` to a backup Mac. The older
+`check-macos` queue and cancellation logic applies only to older workflows.
+
 When `macos-backup.yml` changes on `main`, move the `macos-backup` branch to `main`
 by hand; the service starts no jobs until then and says so in its log.
 
