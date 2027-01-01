@@ -19,6 +19,8 @@ the smallest edit that settles it, or leave it if:
 
 - the fix would change what the PR does, or needs a decision by its author;
 - it needs a file the PR doesn't already change, a new file, or a deleted one;
+- it asks for a new test or test case. Never add one here; correcting a test
+  that exists is fine;
 - you are not sure the edit is correct. Nobody reviews it again before the PR is
   approved, so when in doubt, leave it.
 

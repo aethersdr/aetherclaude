@@ -221,7 +221,7 @@ review of a PR with such a request is only a comment. One arms auto-merge,
 or merges at once if every required check has already passed, even when an
 optional one failed. One lets AetherClaude fix its own small findings when the
 review would end in an approval: it edits only files the PR already changes, the
-result has to pass a debug build with all tests, and the posting service commits it
+result has to pass a debug build with the tests near the change, and the posting service commits it
 to the PR's branch and approves that commit. If any of this fails, the PR is
 approved as it was, and the review says why. Each passkey approval covers one PR, commit, model, effort
 and all three choices.
