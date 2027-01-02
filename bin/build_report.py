@@ -1,7 +1,7 @@
 """Turn one debug build's logs into result.json. Runs inside the build sandbox.
 
   build_report.py NAME retry           print a ctest regex of the failures to run again
-  build_report.py NAME near            choose the tests near the files in NAME.near, and what to build
+  build_report.py NAME near            choose the tests near the files in /srv/near/NAME, and what to build
                                        for them: near.tests (a ctest regex) and near.targets
   build_report.py NAME STAGE [TEXT]    write the result (STAGE: error, configure, build, tests)
 
@@ -16,7 +16,7 @@ import sys
 import xml.etree.ElementTree as ET
 
 OUT, BASE = Path('/srv/out'), Path('/srv/base/result.json')
-FIRST, BUILD = Path('/srv/first'), Path('/srv/build')
+NEAR, BUILD = Path('/srv/near'), Path('/srv/build')
 MAX_TESTS, MAX_LINES, MAX_WARNINGS = 25, 40, 20
 ERROR = re.compile(r'error:|undefined reference|multiple definition|No rule to make target|CMake Error')
 REPORT = re.compile(r'SUMMARY:|runtime error:|ERROR: (?:Address|Leak)|ASSERT|Assertion|\bFAIL|terminate called|Timeout')
@@ -179,7 +179,7 @@ def main(name, stage, text=''):
         listed = [t for f in sorted(out.rglob('CTestTestfile.cmake')) for t in registered(f.read_text(errors='replace'))]
         if not listed:
             sys.exit('no tests are registered')
-        found, targets = near(json.loads((FIRST / f'{name}.near').read_text()), listed,
+        found, targets = near(json.loads((NEAR / name).read_text()), listed,
                               (out / 'build.ninja').read_text(errors='replace'), BUILD / 'src', out)
         (OUT / 'near.json').write_text(json.dumps(found))
         (BUILD / 'near.tests').write_text(regex(found))

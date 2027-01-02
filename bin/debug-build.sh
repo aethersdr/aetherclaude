@@ -7,9 +7,9 @@
 #   /srv/base    main's compiler cache and test results
 #   /srv/out     receives result.json and the logs
 #   /srv/cache   a PR's or fix's own compiler cache, kept between its builds
-#   /srv/lock    one file per build that may run at the same time, and "first"
-#   /srv/first   written by build_check.py: names of the builds that go first, and
-#                NAME.near, the files of a fix that only needs what is near them
+#   /srv/lock    one file per build that may run at the same time
+#   /srv/near    from build_check.py: NAME, the files of a fix that only needs
+#                what is near them
 set -uo pipefail
 NAME="$1"
 BIN="$(cd "$(dirname "$0")" && pwd)"
@@ -19,23 +19,19 @@ report() { python3 -I "$BIN/build_report.py" "$@"; }
 say() { echo "[$(date +%T)] $*"; }
 
 # What runs from the source gets 9>&-, so it cannot give the lane away.
-# A build that goes first shares the lock "first" while it waits. The others need
-# that lock alone to take a lane, so they stand back until it has one.
+# A fix with a list in /srv/near has one of its own and never waits for a full build.
 take_lane() {
     local n
-    [ ! -w /srv/lock/first ] || exec 8>/srv/lock/first
+    if [ -f "/srv/near/$NAME" ]; then
+        exec 9>/srv/lock/near
+        flock 9
+        return
+    fi
     while :; do
-        if [ -n "$(find "/srv/first/$NAME" -mmin -2 2>/dev/null)" ]; then
-            flock -s 8 2>/dev/null
-        elif [ -w /srv/lock/first ]; then
-            flock -u 8
-            flock -n 8 || { sleep 2; continue; }
-        fi
         for n in $(seq "$LANES"); do
             exec 9>"/srv/lock/lane-$n"
-            flock -n 9 && { exec 8>&-; return; }
+            flock -n 9 && return
         done
-        [ -n "$(find "/srv/first/$NAME" -mmin -2 2>/dev/null)" ] || flock -u 8 2>/dev/null
         sleep 2
     done
 }
@@ -82,9 +78,9 @@ say "$NAME: configured"
 # Ninja takes its job slots from the host's jobserver.
 POOL=/run/ac-jobserver/fifo
 if [ -p "$POOL" ]; then export MAKEFLAGS="-j --jobserver-auth=fifo:$POOL"; JOBARG=(); else JOBARG=(-j "$JOBS"); fi
-# A fix with a NAME.near builds and runs only what belongs to its files.
+# A fix with a list of its files builds and runs only what belongs to them.
 ONLY="" TARGETS=() NEAR=()
-if [ -f "/srv/first/$NAME.near" ]; then
+if [ -f "/srv/near/$NAME" ]; then
     report "$NAME" near || { report "$NAME" error "The tests near the change could not be chosen."; exit 1; }
     ONLY=1 near="$(cat /srv/build/near.tests)"
     mapfile -t TARGETS </srv/build/near.targets

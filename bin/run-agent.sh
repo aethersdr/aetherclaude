@@ -1827,7 +1827,8 @@ special_review() {
         && REVIEW_EFFORT=$(jq -r '.effort' "$request") || return 1
     rm -f "$dir/${number}.verdict.json"
     log "--- Skill: Special review of PR #${number} at ${SPECIAL_SHA:0:10} (${REVIEW_MODEL}, ${REVIEW_EFFORT}) ---"
-    PR_BUILD_REPORT=$(otel_step "debug build" pr_build_report "$number" "$SPECIAL_SHA" first)
+    # Someone is waiting: the review doesn't wait for a build that still runs.
+    PR_BUILD_REPORT=$(pr_build_report "$number" "$SPECIAL_SHA" now)
     token=$(get_app_token)
     pr=$(github_api GET "/repos/${REPO}/pulls/${number}" "$token")
     SPECIAL_ITEMS=$(echo "$token" | "$TOOL_PYTHON" "$AC_BIN/post_review.py" items "$number" "$dir/${number}.items.json" 2>>"$LOGDIR/orchestrator.log") \
@@ -1962,8 +1963,8 @@ skill_review_prs() {
 }
 
 # The debug build's report on a PR head, as Markdown for the reviewer.
-pr_build_report() {  # pr_build_report PR SHA [first]
-    "$TOOL_PYTHON" "$AC_BIN/build_check.py" wait "$@" 2>>"$LOGDIR/orchestrator.log" \
+pr_build_report() {  # pr_build_report PR SHA [now]
+    "$TOOL_PYTHON" "$AC_BIN/build_check.py" "${3:-wait}" "$1" "$2" 2>>"$LOGDIR/orchestrator.log" \
         || echo "There is no debug build result for this PR."
 }
 
