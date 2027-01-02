@@ -24,5 +24,5 @@ d /srv/aetherclaude/checks/lock 0755 root root -
 f /srv/aetherclaude/checks/lock/lane-1 0666 root root -
 f /srv/aetherclaude/checks/lock/lane-2 0666 root root -
 f /srv/aetherclaude/checks/lock/lane-3 0666 root root -
-# Held by a build that gets the next free lane.
-f /srv/aetherclaude/checks/lock/first 0666 root root -
+# The lane of small fixes that build only what is near them.
+f /srv/aetherclaude/checks/lock/near 0666 root root -

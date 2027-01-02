@@ -1,5 +1,4 @@
 """Debug builds: the report made in the sandbox, and how the agent side reads it."""
-import fcntl
 import importlib.util
 import json
 import os
@@ -10,7 +9,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 from unittest import mock
 
@@ -190,14 +188,14 @@ class Requests(unittest.TestCase):
         seen, send = [], self.send
 
         def look(request):
-            path = self.dir / 'state/first/issue-5.near'
+            path = self.dir / 'state/near/issue-5'
             seen.append(json.loads(path.read_text()) if path.exists() else None)
             return send(request)
         with mock.patch.object(check, 'send', look), mock.patch('builtins.print'):
             self.assertEqual(check.main(['fix', '5', str(self.repo), 'nits']), 0)
             self.assertEqual(check.main(['fix', '5', str(self.repo)]), 0)
         self.assertEqual(seen, [['ü x.txt'], None])
-        self.assertFalse((self.dir / 'state/first/issue-5.near').exists())
+        self.assertFalse((self.dir / 'state/near/issue-5').exists())
 
     def test_main_is_built_first_when_the_change_is_based_on_a_newer_one(self):
         newer = self.commit('m.txt', 'm\n')
@@ -210,6 +208,15 @@ class Requests(unittest.TestCase):
         (self.dir / 'checks/base/result.json').write_text(json.dumps({'recipe': check.recipe(), 'source': self.base}))
         r = check.build('pr-5', self.repo, change)
         self.assertEqual((r['state'], self.sent), ('error', ['build', 'build']))
+
+    def test_a_nit_fix_takes_mains_last_build_as_it_is(self):
+        self.git('update-ref', 'refs/remotes/origin/main', self.commit('c.txt', 'c\n'))
+        self.commit('b.txt', 'b\n')     # on a main newer than the last build
+        (self.dir / 'checks/base/result.json').write_text(json.dumps({'recipe': 'older', 'source': self.base}))
+        with mock.patch('builtins.print'):
+            self.assertEqual(check.main(['fix', '5', str(self.repo), 'nits']), 0)
+        self.assertEqual(self.sent, ['check-issue-5'])
+        self.assertEqual(self.built, [['a.txt', 'b.txt', 'c.txt']])
 
     def test_a_main_built_differently_is_built_again(self):
         change = self.branch('b.txt', 'b\n')
@@ -441,70 +448,54 @@ class Wiring(unittest.TestCase):
             for p in (*running[1:], waiting):
                 p.communicate('done\n')
 
-    def test_a_build_someone_waits_for_goes_first(self):
+    def test_a_nit_fix_never_waits_for_a_full_build(self):
         script = (ROOT / 'bin/debug-build.sh').read_text()
-        self.assertIn('checks/lock/first 0666', (ROOT / 'config/host/aetherclaude.tmpfiles').read_text())
-        self.assertIn('BindReadOnlyPaths=-/srv/aetherclaude/state/builds/first:/srv/first\n',
+        self.assertIn('checks/lock/near 0666', (ROOT / 'config/host/aetherclaude.tmpfiles').read_text())
+        self.assertIn('BindReadOnlyPaths=-/srv/aetherclaude/state/builds/near:/srv/near\n',
                       (ROOT / 'config/systemd/ac-check@.service').read_text())
         take = script[script.index('take_lane() {'):script.index('\n}\n', script.index('take_lane() {')) + 3]
-        with tempfile.TemporaryDirectory() as d, mock.patch.object(check, 'STATE', Path(d)):
-            Path(d, 'lock').mkdir()
-            Path(d, 'lock/first').touch()
-            take = take.replace('/srv/lock', f'{d}/lock').replace('/srv/first', f'{d}/first')
-            started = []
+        with tempfile.TemporaryDirectory() as d:
+            for name in ('lock', 'near'):
+                Path(d, name).mkdir()
+            Path(d, 'near/issue-5').write_text('[]')
+            Path(d, 'near/issue-6').write_text('[]')
+            take = take.replace('/srv/', f'{d}/')
 
             def start(name):
                 p = subprocess.Popen(['bash', '-c', f'NAME={name}; LANES=1\n{take}take_lane; echo {name}; read x'],
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-                started.append(p)
                 self.addCleanup(p.stdout.close)
                 self.addCleanup(p.kill)
                 return p
             ready = lambda p, seconds: bool(select.select([p.stdout], [], [], seconds)[0])
-            running = start('pr-1')
-            self.assertTrue(ready(running, 20))
-            others = [start(f'pr-{n}') for n in (2, 3, 4)]
-            urgent = start('issue-5')
-            time.sleep(1)
-            check.go_first('issue-5')       # also when it is waiting already
-            time.sleep(3)
-            running.communicate('done\n')
-            self.assertTrue(ready(urgent, 20))
-            self.assertFalse(any(ready(p, 0) for p in others))
-            urgent.communicate('done\n')    # its mark is still there, and holds nobody up
-            self.assertTrue(select.select([p.stdout for p in others], [], [], 20)[0])
-            # A mark nobody renews stops counting.
-            old = time.time() - 300
-            check.go_first('pr-9')
-            os.utime(Path(d, 'first/pr-9'), (old, old))
-            stale = start('pr-9')
-            time.sleep(3)
-            with open(Path(d, 'lock/first')) as f:
-                free = False
-                for _ in range(40):
-                    try:
-                        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        free = True
-                        break
-                    except BlockingIOError:
-                        time.sleep(0.1)
-            self.assertTrue(free)
-            self.assertFalse(ready(stale, 0))
+            full = start('pr-1')
+            self.assertTrue(ready(full, 20))
+            nits = start('issue-5')
+            self.assertTrue(ready(nits, 20))
+            after = [start('pr-2'), start('issue-6')]
+            self.assertFalse(any(ready(p, 1) for p in after))
+            nits.communicate('done\n')
+            self.assertTrue(ready(after[1], 20))
+            self.assertFalse(ready(after[0], 0))
+            for p in (full, *after):
+                p.communicate('done\n')
 
-    def test_only_a_special_review_asks_to_go_first(self):
+    def test_only_a_special_review_does_not_wait_for_the_build(self):
         text = (ROOT / 'bin/run-agent.sh').read_text()
-        self.assertEqual(re.findall(r'(?m)(?:pr_build_report|build_check\.py" fix) "\$number".* (first|nits)\b', text), ['nits', 'first'])
+        self.assertEqual(re.findall(r'(?m)\$\(.*pr_build_report "\$\w+" "\$\w+"( now)?\)', text).count(' now'), 1)
+        self.assertIn('pr_build_report "$number" "$SPECIAL_SHA" now)', text)
+        sent, state = [], ['active']
         with tempfile.TemporaryDirectory() as d, mock.patch.object(check, 'STATE', Path(d)), \
-                mock.patch.object(check, 'unit_state', lambda unit: 'inactive'):
-            check.wait_for('u', 5)
-            self.assertFalse(Path(d, 'first').exists())
-            check.wait_for('u', 5, 'issue-5')
-            self.assertEqual([p.name for p in Path(d, 'first').iterdir()], ['issue-5'])
-            check.save(7, {'sha': 'a', 'result': dict(PASS)})
-            check.wait_pr(7, 'a')
-            self.assertFalse(Path(d, 'first/pr-7').exists())
-            check.wait_pr(7, 'a', True)
-            self.assertTrue(Path(d, 'first/pr-7').exists())
+                mock.patch.object(check, 'unit_state', lambda unit: state[0]), \
+                mock.patch.object(check, 'send', lambda request: sent.append(request) or 'queued'):
+            self.assertIn('has not finished yet', check.report_now(7, 'a' * 40))
+            self.assertEqual(sent, [])
+            state[0] = 'inactive'
+            check.save(7, {'sha': 'b' * 40, 'result': dict(PASS)})      # of an older head
+            self.assertIn('unknown, not passed', check.report_now(7, 'a' * 40))
+            self.assertEqual(sent, ['verify-pr-7'])
+            self.assertIn('The debug build passed', check.report_now(7, 'b' * 40))
+            self.assertEqual(len(sent), 1)
 
     def test_a_nit_fix_runs_the_tests_near_it(self):
         with tempfile.TemporaryDirectory() as d:
@@ -544,7 +535,7 @@ subdirs("third_party/x")
         part = between('ONLY=""', 'say "$NAME: compiled') + between('if [ -z "$ONLY" ] || [ -n "$near" ]', 'say "$NAME: tested"')
         with tempfile.TemporaryDirectory() as d:
             part = part.replace('/srv/', f'{d}/')
-            for name in ('first', 'build', 'out'):
+            for name in ('near', 'build', 'out'):
                 Path(d, name).mkdir()
 
             def ran(tests, targets, code=0):
@@ -556,7 +547,7 @@ subdirs("third_party/x")
                 return [line.split(' --output')[0] for line in done.stdout.splitlines()]
             build = 'cmake --build out -- -j 8 -k 50'
             self.assertEqual(ran('^(a)$', 'a\n'), [build, 'ran -j 8'])      # no list: everything
-            Path(d, 'first/issue-5.near').write_text('[]')
+            Path(d, 'near/issue-5').write_text('[]')
             self.assertEqual(ran('^(a|b)$', 'a\nb\n'), [f'{build} a b', 'ran -R ^(a|b)$ -j 8'])
             self.assertEqual(ran('', 'App\n'), [f'{build} App'])
             self.assertEqual(ran('', ''), [])
