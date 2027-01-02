@@ -364,7 +364,7 @@ sudo cat /home/aetherclaude/logs/issue-<NUMBER>-*.log
 
 ## Multi-Skill Orchestrator
 
-The orchestrator runs 7 skills on each 30-minute timer cycle, plus two
+The orchestrator runs 6 skills on each 30-minute timer cycle, plus two
 skills on separate triggers:
 
 ### Every 30 Minutes (aetherclaude.timer)
@@ -372,12 +372,11 @@ skills on separate triggers:
 | Order | Skill | Needs AI | What It Does |
 |-------|-------|----------|-------------|
 | 1 | First-Time Contributor Welcome | No (template) | Posts welcome message for first-time issue/PR authors |
-| 2 | Bug Report Quality Check | No (template) | Requests missing info (OS, firmware, repro steps) |
-| 3 | Issue Fix + PR | Yes | Implements fixes for labeled/assigned issues, creates PRs |
-| 4 | Community PR Review | Yes | Reviews contributor PRs for convention compliance |
-| 5 | Duplicate Issue Detection | Yes | Searches for similar existing issues, asks reporter |
-| 6 | CI Failure Explainer | Yes | Reads build logs, explains errors to contributors |
-| 7 | Discussion Responder | Yes | Answers community questions in GitHub Discussions |
+| 2 | Issue Fix + PR | Yes | Implements fixes for labeled/assigned issues, creates PRs |
+| 3 | Community PR Review | Yes | Reviews contributor PRs for convention compliance |
+| 4 | Duplicate Issue Detection | Yes | Searches for similar existing issues, asks reporter |
+| 5 | CI Failure Explainer | Yes | Reads build logs, explains errors to contributors |
+| 6 | Discussion Responder | Yes | Answers community questions in GitHub Discussions |
 
 ### Separate Triggers
 
