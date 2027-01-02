@@ -1331,84 +1331,6 @@ skill_welcome_first_timers() {
 }
 
 # =====================================================================
-# SKILL: Bug Report Quality (check for missing info — template based)
-# =====================================================================
-skill_check_bug_reports() {
-    log "--- Skill: Bug Report Quality ---"
-    local token="$1"
-
-    local issues
-    issues=$(github_api GET "/repos/${REPO}/issues?state=open&sort=created&direction=desc&per_page=10&labels=bug" "$token")
-
-    echo "$issues" | jq -c '.[]' | while read -r item; do
-        local number body author has_bot_comment
-        number=$(echo "$item" | jq -r '.number')
-        body=$(echo "$item" | jq -r '.body // ""')
-        author=$(echo "$item" | jq -r '.user.login')
-
-        # Skip if already commented, or if GitHub's answer can't tell (-1)
-        has_bot_comment=$(github_api GET "/repos/${REPO}/issues/${number}/comments?per_page=30" "$token" | \
-            jq 'if type=="array" then [.[] | select(.user.login == "aethersdr-agent[bot]")] | length else -1 end')
-        if [ "${has_bot_comment:--1}" -lt 0 ]; then
-            log "Issue #${number}: comments could not be read, skipping this run"
-            continue
-        fi
-        if [ "$has_bot_comment" -gt 0 ]; then
-            continue
-        fi
-
-        # ── Skip BRQ for "code-fix" bugs ────────────────────────────────
-        # A bug report that already identifies the file:line, proposes a
-        # fix in code, or cites a security/audit pass doesn't need radio
-        # model / firmware / steps to reproduce — those are runtime-
-        # context fields for behavioral bugs. Asking for them on a
-        # well-scoped code-quality finding is noise and stalls the issue.
-        # Three high-precision signals; ANY hit → skip:
-        #   1. file:line reference (src/foo.cpp:123 or :123-456)
-        #   2. proposed-fix section heading
-        #   3. security/audit pass reference
-        # See issue #2957 (atomic-rename TOCTOU on log symlink) — author
-        # gave file:line + code-block mitigation + audit memo cite; BRQ
-        # asked for radio model anyway.
-        if echo "$body" | grep -qEi '\b[a-z0-9_/.-]+\.(cpp|cc|cxx|c|h|hpp|py|js|ts|sh|md|qrc|yml|yaml|json):[0-9]+(-[0-9]+)?\b' \
-            || echo "$body" | grep -qEi '^##? *(mitigation|proposed fix|proposed solution|the fix|fix:)\b' \
-            || echo "$body" | grep -qEi '\b(audit (finding|memo|pass)|security pass|security audit)\b'; then
-            continue
-        fi
-
-        # Check for missing fields
-        local missing=()
-        echo "$body" | grep -qi "radio.*model\|firmware\|flex-\|FLEX-" || missing+=("Radio model and firmware version")
-        echo "$body" | grep -qi "os\|macos\|linux\|windows\|arch\|ubuntu\|debian" || missing+=("Operating system")
-        echo "$body" | grep -qi "version\|v0\.\|aethersdr.*[0-9]" || missing+=("AetherSDR version")
-        echo "$body" | grep -qi "steps\|reproduce\|1\.\|2\.\|3\." || missing+=("Steps to reproduce")
-
-        # Only comment if 2+ fields missing
-        if [ "${#missing[@]}" -lt 2 ]; then
-            continue
-        fi
-
-        claim_acquire "bugreport" "$number" || { log "#${number} bug-report check claimed by another run, skipping"; continue; }
-        log "Requesting info on #${number} (missing ${#missing[@]} fields)"
-
-        local missing_list=""
-        for m in "${missing[@]}"; do
-            missing_list="${missing_list}\n- ${m}"
-        done
-
-        local comment="Thanks for reporting this, @${author}. To help us track it down, could you share a few more details?\n${missing_list}\n\nIf you can attach logs (Help → Support → File an Issue), that would be especially helpful.\n\n— AetherClaude (automated agent for AetherSDR)"
-
-        post_bot_comment "/repos/${REPO}/issues/${number}/comments" "$token" \
-            "{\"body\":\"${comment}\"}" issue_comment > /dev/null 2>&1
-
-        # Mark as waiting so skill_process_issues doesn't triage/implement while we await user reply
-        add_label "$number" "awaiting-response" "$token"
-        record_action "$number" "needs_info" "waiting" "success" "Missing ${#missing[@]} required fields"
-        set_state "issue_${number}_state" "waiting"
-    done
-}
-
-# =====================================================================
 # Review one PR: fetch diff/files/reviewer-context, render the review-pr
 # skill, and run Claude to post the review. Shared by skill_review_prs
 # (the CI-gated scan over open PRs) and the @mention path (an explicit
@@ -3694,7 +3616,6 @@ fi
 # to dispatch. Default: nothing runs. Interval/manual (TRIGGER_EVENT="")
 # opts into everything via the catch-all branch.
 run_first_timers=0
-run_bug_reports=0
 run_process_issues=0
 run_explain_ci=0
 run_review_prs=0
@@ -3712,15 +3633,14 @@ case "$TRIGGER_EVENT" in
         elif [ "$TRIGGER_ACTION" = "labeled" ] && [ "$TRIGGER_LABEL" = "aetherclaude-eligible" ]; then
             # Subcase: maintainer added the implement-authorize label.
             # Only the issue pipeline matters — it has the state-override
-            # that transitions maintainer-review → implement. Welcome /
-            # bug-report / dup-detection would be no-ops on a triaged issue.
+            # that transitions maintainer-review → implement. Welcome and
+            # dup-detection would be no-ops on a triaged issue.
             run_process_issues=1
         else
             # New / edited / reopened / other-label issue. The pipeline does
-            # the work; the others handle first-timer welcome, bug-report
-            # quality nudge, and duplicate detection on freshly-filed issues.
+            # the work and asks for details if triage needs them; the others
+            # handle first-timer welcome and duplicate detection.
             run_first_timers=1
-            run_bug_reports=1
             run_process_issues=1
             run_detect_duplicates=1
         fi
@@ -3790,7 +3710,6 @@ case "$TRIGGER_EVENT" in
     "")
         # Interval / manual kickstart — full sweep.
         run_first_timers=1
-        run_bug_reports=1
         run_process_issues=1
         run_explain_ci=1
         run_review_prs=1
@@ -3799,7 +3718,6 @@ case "$TRIGGER_EVENT" in
     *)
         log "Unknown trigger event '$TRIGGER_EVENT' — running full sweep"
         run_first_timers=1
-        run_bug_reports=1
         run_process_issues=1
         run_explain_ci=1
         run_review_prs=1
@@ -3811,7 +3729,6 @@ esac
 [ "$run_special_review" = "1" ] && otel_step "skill special_review" skill_special_review "$APP_TOKEN"
 [ "$run_delete_branch" = "1" ] && otel_step "skill delete_rejected_branch" skill_delete_rejected_branch "$APP_TOKEN"
 [ "$run_first_timers" = "1" ] && otel_step "skill welcome_first_timers" skill_welcome_first_timers "$APP_TOKEN"
-[ "$run_bug_reports" = "1" ] && otel_step "skill check_bug_reports" skill_check_bug_reports "$APP_TOKEN"
 
 # Claude Code skills — duplicate detection runs FIRST: a fresh issue
 # flagged as a possible duplicate is parked in 'waiting' (see

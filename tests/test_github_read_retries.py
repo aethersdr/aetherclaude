@@ -3,8 +3,8 @@
 Run: python3 tests/test_github_read_retries.py
 bin/gh-request.py runs against a local HTTPS-less stand-in: its opener is
 replaced through a sitecustomize module so no network is used. The
-run-agent.sh checks for an earlier review or comment skip the item, instead
-of ending the run, when GitHub's answer is an error object.
+run-agent.sh check for an earlier review skips the item, instead of ending
+the run, when GitHub's answer is an error object.
 """
 import json
 import os
@@ -72,7 +72,7 @@ class Retries(unittest.TestCase):
 class Checks(unittest.TestCase):
     def test_an_error_object_skips_the_item_instead_of_ending_the_run(self):
         script = (ROOT / 'bin/run-agent.sh').read_text()
-        for marker in ('# Skip if already reviewed', '# Skip if already commented'):
+        for marker in ('# Skip if already reviewed',):
             start = script.index(marker)
             jq = script[script.index("jq '", start) + 4:script.index("')", start)]
             for reply, want in (('{"error": "EOF", "kind": "URLError"}', '-1'), ('[]', '0'),
